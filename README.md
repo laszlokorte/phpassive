@@ -1,9 +1,34 @@
 # Static HTML forms with server-side processing
 
-This project serves static HTML forms from `public/` and routes all `POST`
-requests to a single PHP handler. Each form page carries its own trusted,
-server-hosted JSON configuration, so form authors can change validation,
-email/database actions, and success behaviour by editing the HTML file only.
+Except for this introduction, this project and README were generated with AI.
+The idea behind them is a simple human one: many small websites ("WordPress
+scale") are almost entirely static, but still need a little dynamic
+interaction, such as a contact form.
+
+Traditionally, a site like that was built inside a CMS. The CMS then becomes a
+runtime dependency, which makes the site fragile and adds work for security and
+long-term maintenance.
+
+Static site generators avoid that, but server-side form processing has to go
+somewhere else. Usually it ends up in an external service, embedded through an
+iframe or called from JavaScript. The page layout and the form handling are
+then kept in separate places and drift apart over time.
+
+This project takes a middle route:
+
+- GET requests are served from static files.
+- POST requests go to a single PHP endpoint.
+
+The PHP endpoint gets its behaviour from metadata in the static HTML page. The
+form's HTML attributes describe simple validation; a JSON block in the same
+page covers actions, messages and other settings. Because the configuration is
+read from the server's own copy of the page rather than from the request, the
+client does not need to be trusted.
+
+The PHP script is a single, fairly small file. It can be reviewed and hardened
+once instead of living inside a different CMS or framework. Another program
+could implement the same rules, but for small sites on shared hosting PHP is
+still the easiest option.
 
 ## Project layout
 
