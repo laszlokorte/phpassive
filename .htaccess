@@ -1,0 +1,24 @@
+# ---------------------------------------------------------------------------
+# Route every POST, regardless of path, to the single process.php handler.
+# All other requests (including GET) are served normally by Apache: static
+# files like contact/index.html are delivered directly without any PHP.
+# ---------------------------------------------------------------------------
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+
+    # If the app is deployed under a subdirectory, change this to /subdir/.
+    RewriteBase /
+
+    # Never serve local configuration or SQLite data files directly.
+    RewriteRule ^config\.php - [F,L]
+    RewriteRule ^data(?:/|$) - [F,L]
+
+    # Every POST, regardless of path, goes to the single process.php.
+    # The original URI remains available in $_SERVER['REQUEST_URI'] for routing.
+    # REQUEST_FILENAME + [L] is more portable than [END] and avoids a rewrite
+    # loop on the internal redirect to process.php.
+    RewriteCond %{REQUEST_METHOD} ^POST$
+    RewriteCond %{REQUEST_FILENAME} !process\.php$
+    RewriteRule .* process.php [L,QSA]
+</IfModule>
