@@ -2,6 +2,13 @@
 
 declare(strict_types=1);
 
+if (!defined('APP_ROOT')) {
+    define('APP_ROOT', dirname(__DIR__));
+}
+if (!defined('PUBLIC_DIR')) {
+    define('PUBLIC_DIR', APP_ROOT . '/public');
+}
+
 // ---------------------------------------------------------------------------
 // Single POST handler for all paths.
 //
@@ -54,7 +61,7 @@ function stripBaseUrl(string $urlPath): ?string
  */
 function resolveGetTarget(string $urlPath): ?string
 {
-    $root = realpath(__DIR__) ?: __DIR__;
+    $root = realpath(PUBLIC_DIR) ?: PUBLIC_DIR;
 
     $relativePath = stripBaseUrl($urlPath);
     if ($relativePath === null) {
@@ -315,6 +322,72 @@ function matchesPattern(string $pattern, string $value): bool
     return $result === 1;
 }
 
+function parseDateTimeValueForValidation(string $type, string $value): ?float
+{
+    $utc = new DateTimeZone('UTC');
+
+    if ($type === 'date') {
+        if (preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $value, $match) !== 1 || !checkdate((int) $match[2], (int) $match[3], (int) $match[1])) {
+            return null;
+        }
+        $dt = DateTimeImmutable::createFromFormat('!Y-m-d', $value, $utc);
+        return $dt === false ? null : $dt->getTimestamp() / 86400;
+    }
+
+    if ($type === 'time') {
+        if (preg_match('/^([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d)(?:\.(\d{1,3}))?)?$/', $value, $match) !== 1) {
+            return null;
+        }
+        $seconds = (int) $match[1] * 3600 + (int) $match[2] * 60 + (int) ($match[3] ?? 0);
+        if (($match[4] ?? '') !== '') {
+            $seconds += (float) ('0.' . $match[4]);
+        }
+        return (float) $seconds;
+    }
+
+    if ($type === 'datetime-local') {
+        if (preg_match('/^(\d{4})-(\d{2})-(\d{2})T((?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,3})?)?)$/', $value, $match) !== 1) {
+            return null;
+        }
+        if (!checkdate((int) $match[2], (int) $match[3], (int) $match[1])) {
+            return null;
+        }
+        try {
+            $dt = new DateTimeImmutable($value, $utc);
+        } catch (Throwable) {
+            return null;
+        }
+        return (float) $dt->getTimestamp();
+    }
+
+    if ($type === 'month') {
+        if (preg_match('/^(\d{4})-(0[1-9]|1[0-2])$/', $value, $match) !== 1) {
+            return null;
+        }
+        return (float) (((int) $match[1]) * 12 + ((int) $match[2] - 1));
+    }
+
+    if ($type === 'week') {
+        if (preg_match('/^(\d{4})-W(0[1-9]|[1-4]\d|5[0-3])$/', $value, $match) !== 1) {
+            return null;
+        }
+        $year = (int) $match[1];
+        $week = (int) $match[2];
+        $maxWeek = (int) date('W', strtotime($year . '-12-28'));
+        if ($week > $maxWeek) {
+            return null;
+        }
+        try {
+            $dt = new DateTimeImmutable(sprintf('%04d-W%02d-1', $year, $week), $utc);
+        } catch (Throwable) {
+            return null;
+        }
+        return (float) ($dt->getTimestamp() / 604800);
+    }
+
+    return null;
+}
+
 /**
  * @param list<DOMElement> $controls
  * @return list<array{key:string, params:array<string,string>}>
@@ -379,6 +452,58 @@ function validateHtmlControls(array $controls, string $value): array
             $max = firstControlAttribute($controls, 'max');
             if ($max !== null && is_numeric($max) && (float) $value > (float) $max) {
                 $errors[] = ['key' => 'max', 'params' => ['max' => $max]];
+            }
+
+            $step = firstControlAttribute($controls, 'step');
+            if ($step !== null && strtolower($step) !== 'any' && is_numeric($step) && (float) $step > 0) {
+                $base = 0.0;
+                if ($min !== null && is_numeric($min)) {
+                    $base = (float) $min;
+                }
+                $quotient = ((float) $value - $base) / (float) $step;
+                if (abs($quotient - round($quotient)) > 1e-9) {
+                    $errors[] = ['key' => 'step', 'params' => ['step' => $step]];
+                }
+            }
+        }
+    }
+
+    if (in_array($inputType, ['date', 'time', 'datetime-local', 'month', 'week'], true)) {
+        $numericValue = parseDateTimeValueForValidation($inputType, $value);
+        if ($numericValue === null) {
+            $messageKeys = [
+                'date' => 'date',
+                'time' => 'time',
+                'datetime-local' => 'datetimeLocal',
+                'month' => 'month',
+                'week' => 'week',
+            ];
+            $errors[] = ['key' => $messageKeys[$inputType], 'params' => []];
+        } else {
+            $minValue = firstControlAttribute($controls, 'min');
+            $minNumeric = null;
+            if ($minValue !== null && $minValue !== '') {
+                $minNumeric = parseDateTimeValueForValidation($inputType, $minValue);
+                if ($minNumeric !== null && $numericValue < $minNumeric) {
+                    $errors[] = ['key' => 'min', 'params' => ['min' => $minValue]];
+                }
+            }
+
+            $maxValue = firstControlAttribute($controls, 'max');
+            if ($maxValue !== null && $maxValue !== '') {
+                $maxNumeric = parseDateTimeValueForValidation($inputType, $maxValue);
+                if ($maxNumeric !== null && $numericValue > $maxNumeric) {
+                    $errors[] = ['key' => 'max', 'params' => ['max' => $maxValue]];
+                }
+            }
+
+            $step = firstControlAttribute($controls, 'step');
+            if ($step !== null && strtolower($step) !== 'any' && is_numeric($step) && (float) $step > 0) {
+                $base = $minNumeric ?? 0.0;
+                $quotient = ($numericValue - $base) / (float) $step;
+                if (abs($quotient - round($quotient)) > 1e-6) {
+                    $errors[] = ['key' => 'step', 'params' => ['step' => $step]];
+                }
             }
         }
     }
@@ -483,6 +608,25 @@ function validateJsonRules(mixed $validation, array $post): array
             }
         }
 
+        if (array_key_exists('step', $rules)) {
+            if ((!is_int($rules['step']) && !is_float($rules['step'])) || (float) $rules['step'] <= 0) {
+                throw new RuntimeException('"step" validation rule must be a positive number');
+            }
+            if (!is_numeric($value)) {
+                $errors[$fieldName][] = ['key' => 'number', 'params' => []];
+            } else {
+                $base = 0.0;
+                if (array_key_exists('min', $rules) && (is_int($rules['min']) || is_float($rules['min']))) {
+                    $base = (float) $rules['min'];
+                }
+                $step = (float) $rules['step'];
+                $quotient = ((float) $value - $base) / $step;
+                if (abs($quotient - round($quotient)) > 1e-9) {
+                    $errors[$fieldName][] = ['key' => 'step', 'params' => ['step' => (string) $rules['step']]];
+                }
+            }
+        }
+
         if (array_key_exists('pattern', $rules)) {
             if (!is_string($rules['pattern'])) {
                 throw new RuntimeException('"pattern" validation rule must be a string');
@@ -500,15 +644,35 @@ function validateJsonRules(mixed $validation, array $post): array
  * @param array<string, mixed> $config
  * @param array{key:string, params:array<string,string>} $error
  */
-function resolveValidationMessage(array $config, array $error): string
+function resolveValidationMessage(array $config, string $field, array $error): string
 {
-    $messages = $config['messages'] ?? null;
-    if (!is_array($messages)) {
-        throw new RuntimeException('Missing "messages" form configuration');
+    $key = $error['key'];
+    $template = null;
+
+    if (array_key_exists('fieldMessages', $config)) {
+        $fieldMessages = $config['fieldMessages'];
+        if (!is_array($fieldMessages)) {
+            throw new RuntimeException('Invalid "fieldMessages" form configuration');
+        }
+        if (array_key_exists($field, $fieldMessages)) {
+            $fieldMap = $fieldMessages[$field];
+            if (!is_array($fieldMap)) {
+                throw new RuntimeException('Invalid field message configuration');
+            }
+            if (array_key_exists($key, $fieldMap)) {
+                $template = $fieldMap[$key];
+            }
+        }
     }
 
-    $key = $error['key'];
-    $template = $messages[$key] ?? null;
+    if ($template === null) {
+        $messages = $config['messages'] ?? null;
+        if (!is_array($messages)) {
+            throw new RuntimeException('Missing "messages" form configuration');
+        }
+        $template = $messages[$key] ?? null;
+    }
+
     if (!is_string($template) || $template === '') {
         throw new RuntimeException('Missing validation message for rule: ' . $key);
     }
@@ -649,6 +813,8 @@ function injectValidationErrors(
     array $errors,
     string $formErrorMessage
 ): void {
+    $firstInvalidControl = null;
+
     foreach ($errors as $field => $messages) {
         $uniqueMessages = array_values(array_unique(array_filter(
             $messages,
@@ -661,6 +827,9 @@ function injectValidationErrors(
 
         $message = implode(' ', $uniqueMessages);
         $fieldControls = $controls[$field] ?? [];
+        if ($firstInvalidControl === null && isset($fieldControls[0])) {
+            $firstInvalidControl = $fieldControls[0];
+        }
         $errorElement = findErrorElementForControls($form, $fieldControls);
 
         if ($errorElement === null) {
@@ -700,6 +869,7 @@ function injectValidationErrors(
         }
     }
 
+    $summary = null;
     if ($formErrorMessage !== '') {
         $summary = findElementByAttribute($form, 'data-form-error');
         if ($summary === null) {
@@ -716,6 +886,13 @@ function injectValidationErrors(
         }
         $summary->textContent = $formErrorMessage;
     }
+
+    if ($firstInvalidControl !== null) {
+        $firstInvalidControl->setAttribute('autofocus', 'autofocus');
+    } elseif ($summary !== null) {
+        $summary->setAttribute('tabindex', '-1');
+        $summary->setAttribute('autofocus', 'autofocus');
+    }
 }
 
 /**
@@ -724,8 +901,6 @@ function injectValidationErrors(
 function replaceFormWithSuccess(DOMDocument $dom, DOMElement $form, array $config): void
 {
     $template = findElementByAttribute($form, 'data-form-success');
-    $templateInsideForm = $template !== null;
-
     if ($template === null) {
         $template = findElementByAttribute($dom, 'data-form-success');
     }
@@ -736,10 +911,8 @@ function replaceFormWithSuccess(DOMDocument $dom, DOMElement $form, array $confi
             throw new RuntimeException('Success message template must be an element');
         }
         $replacement->removeAttribute('hidden');
-
-        if (!$templateInsideForm && $template->parentNode !== null) {
-            $template->parentNode->removeChild($template);
-        }
+        // Leave the original template in place: it may be shared by other
+        // forms on the same page.
     } else {
         $message = $config['successMessage'] ?? null;
         if (!is_string($message) || $message === '') {
@@ -777,7 +950,7 @@ function appConfig(): array
         return $config;
     }
 
-    $path = __DIR__ . '/config.php';
+    $path = APP_ROOT . '/config.php';
     if (!is_file($path)) {
         $config = [];
         return $config;
@@ -825,7 +998,7 @@ function database(): PDO
     $driver = is_string($config['driver'] ?? null) ? strtolower($config['driver']) : 'sqlite';
 
     if ($driver === 'sqlite') {
-        $path = $config['sqlite_path'] ?? (__DIR__ . '/data/forms.sqlite');
+        $path = $config['sqlite_path'] ?? (APP_ROOT . '/data/forms.sqlite');
         if (!is_string($path) || trim($path) === '') {
             throw new RuntimeException('Invalid SQLite database path');
         }
@@ -869,41 +1042,62 @@ function storeInDatabase(mixed $databaseConfig, array $post): void
     }
 
     $operations = array_is_list($databaseConfig) ? $databaseConfig : [$databaseConfig];
+    if ($operations === []) {
+        return;
+    }
 
-    foreach ($operations as $operation) {
-        if (!is_array($operation)) {
-            throw new RuntimeException('Invalid database operation');
-        }
+    $pdo = database();
+    $ownTransaction = !$pdo->inTransaction();
 
-        $table = $operation['table'] ?? null;
-        $columns = $operation['columns'] ?? null;
-        if (!is_string($table) || !is_array($columns) || $columns === []) {
-            throw new RuntimeException('Invalid database table/column configuration');
-        }
+    if ($ownTransaction) {
+        $pdo->beginTransaction();
+    }
 
-        $table = assertIdentifier($table);
-        $columnNames = [];
-        $placeholders = [];
-        $values = [];
-
-        foreach ($columns as $field => $column) {
-            if (!is_string($field) || !is_string($column)) {
-                throw new RuntimeException('Invalid database column mapping');
+    try {
+        foreach ($operations as $operation) {
+            if (!is_array($operation)) {
+                throw new RuntimeException('Invalid database operation');
             }
-            $columnNames[] = assertIdentifier($column);
-            $placeholders[] = '?';
-            $values[] = fieldValue($post, $field);
+
+            $table = $operation['table'] ?? null;
+            $columns = $operation['columns'] ?? null;
+            if (!is_string($table) || !is_array($columns) || $columns === []) {
+                throw new RuntimeException('Invalid database table/column configuration');
+            }
+
+            $table = assertIdentifier($table);
+            $columnNames = [];
+            $placeholders = [];
+            $values = [];
+
+            foreach ($columns as $field => $column) {
+                if (!is_string($field) || !is_string($column)) {
+                    throw new RuntimeException('Invalid database column mapping');
+                }
+                $columnNames[] = assertIdentifier($column);
+                $placeholders[] = '?';
+                $values[] = fieldValue($post, $field);
+            }
+
+            $sql = sprintf(
+                'INSERT INTO %s (%s) VALUES (%s)',
+                $table,
+                implode(', ', $columnNames),
+                implode(', ', $placeholders)
+            );
+
+            $statement = $pdo->prepare($sql);
+            $statement->execute($values);
         }
 
-        $sql = sprintf(
-            'INSERT INTO %s (%s) VALUES (%s)',
-            $table,
-            implode(', ', $columnNames),
-            implode(', ', $placeholders)
-        );
-
-        $statement = database()->prepare($sql);
-        $statement->execute($values);
+        if ($ownTransaction) {
+            $pdo->commit();
+        }
+    } catch (Throwable $e) {
+        if ($ownTransaction && $pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        throw $e;
     }
 }
 
@@ -929,6 +1123,55 @@ function encodeMailHeader(string $value): string
         return mb_encode_mimeheader($value, 'UTF-8');
     }
     return $value;
+}
+
+function generateMessageId(): string
+{
+    $host = preg_replace('/[^A-Za-z0-9.-]/', '', gethostname() ?: 'localhost') ?: 'localhost';
+    return '<' . bin2hex(random_bytes(16)) . '@' . $host . '>';
+}
+
+/**
+ * @return list<string>
+ */
+function smtpAuthMethods(string $ehloResponse): array
+{
+    $methods = [];
+
+    foreach (preg_split('/\r\n|\r|\n/', $ehloResponse) as $line) {
+        if (preg_match('/^250[ -]AUTH[ =](.+)$/i', $line, $match) !== 1) {
+            continue;
+        }
+
+        foreach (preg_split('/\s+/', trim($match[1])) as $method) {
+            if ($method !== '') {
+                $methods[] = strtoupper($method);
+            }
+        }
+    }
+
+    return array_values(array_unique($methods));
+}
+
+/**
+ * @param list<string> $methods
+ */
+function smtpAuthenticate(mixed $socket, string $username, string $password, array $methods): void
+{
+    $usePlain = in_array('PLAIN', $methods, true) && !in_array('LOGIN', $methods, true);
+
+    if ($usePlain) {
+        $token = base64_encode("\0" . $username . "\0" . $password);
+        $response = smtpCommand($socket, 'AUTH PLAIN ' . $token, [235, 334]);
+        if (str_starts_with($response, '334')) {
+            smtpCommand($socket, $token, [235]);
+        }
+        return;
+    }
+
+    smtpCommand($socket, 'AUTH LOGIN', [334]);
+    smtpCommand($socket, base64_encode($username), [334]);
+    smtpCommand($socket, base64_encode($password), [235]);
 }
 
 function smtpWrite(mixed $socket, string $data): void
@@ -991,10 +1234,22 @@ function smtpCommand(mixed $socket, string $command, array $expectedCodes): stri
 
 /**
  * @param array<string, mixed> $smtpConfig
- * @param list<string> $recipients
+ * @param list<string> $to
+ * @param list<string> $cc
+ * @param list<string> $bcc
+ * @param list<string> $replyTo
  */
-function sendSmtpEmail(array $smtpConfig, string $from, array $recipients, string $subject, string $body): void
-{
+function sendSmtpEmail(
+    array $smtpConfig,
+    string $from,
+    array $to,
+    array $cc,
+    array $bcc,
+    string $subject,
+    string $body,
+    array $replyTo = [],
+    bool $autoSubmitted = false
+): void {
     $host = $smtpConfig['host'] ?? null;
     if (!is_string($host) || trim($host) === '') {
         throw new RuntimeException('Invalid SMTP host');
@@ -1065,39 +1320,48 @@ function sendSmtpEmail(array $smtpConfig, string $from, array $recipients, strin
         }
         $helo = preg_replace('/[^A-Za-z0-9.-]/', '', $helo) ?: 'localhost';
 
-        smtpCommand($socket, 'EHLO ' . $helo, [250]);
+        $ehloResponse = smtpCommand($socket, 'EHLO ' . $helo, [250]);
 
         if ($encryption === 'tls') {
             smtpCommand($socket, 'STARTTLS', [220]);
             if (!@stream_socket_enable_crypto($socket, true, STREAM_CRYPTO_METHOD_TLS_CLIENT)) {
                 throw new RuntimeException('SMTP STARTTLS failed');
             }
-            smtpCommand($socket, 'EHLO ' . $helo, [250]);
+            $ehloResponse = smtpCommand($socket, 'EHLO ' . $helo, [250]);
         }
 
         if ($username !== '') {
-            smtpCommand($socket, 'AUTH LOGIN', [334]);
-            smtpCommand($socket, base64_encode($username), [334]);
-            smtpCommand($socket, base64_encode($password), [235]);
+            smtpAuthenticate($socket, $username, $password, smtpAuthMethods($ehloResponse));
         }
 
         smtpCommand($socket, 'MAIL FROM:<' . $from . '>', [250]);
 
-        foreach ($recipients as $recipient) {
-            smtpCommand($socket, 'RCPT TO:<' . $recipient . '>', [250, 251]);
+        $envelopeRecipients = array_values(array_unique(array_merge($to, $cc, $bcc)));
+        foreach ($envelopeRecipients as $recipient) {
+            smtpCommand($socket, 'RCPT TO:<' . $recipient . '>', [250, 251, 252]);
         }
 
         smtpCommand($socket, 'DATA', [354]);
 
         $headers = [
             'From: ' . $from,
-            'To: ' . implode(', ', $recipients),
-            'Subject: ' . encodeMailHeader($subject),
-            'Date: ' . date('r'),
-            'MIME-Version: 1.0',
-            'Content-Type: text/plain; charset=UTF-8',
-            'Content-Transfer-Encoding: base64',
+            'To: ' . implode(', ', $to),
         ];
+        if ($cc !== []) {
+            $headers[] = 'Cc: ' . implode(', ', $cc);
+        }
+        $headers[] = 'Subject: ' . encodeMailHeader($subject);
+        $headers[] = 'Date: ' . date('r');
+        $headers[] = 'Message-ID: ' . generateMessageId();
+        if ($replyTo !== []) {
+            $headers[] = 'Reply-To: ' . implode(', ', $replyTo);
+        }
+        if ($autoSubmitted) {
+            $headers[] = 'Auto-Submitted: auto-replied';
+        }
+        $headers[] = 'MIME-Version: 1.0';
+        $headers[] = 'Content-Type: text/plain; charset=UTF-8';
+        $headers[] = 'Content-Transfer-Encoding: base64';
         $encodedBody = rtrim(chunk_split(base64_encode($body), 76, "\r\n"));
         $messageData = implode("\r\n", $headers) . "\r\n\r\n" . $encodedBody;
 
@@ -1124,15 +1388,31 @@ function sendSmtpEmail(array $smtpConfig, string $from, array $recipients, strin
 
 /**
  * @param list<string> $recipients
+ * @param list<string> $replyTo
+ * @param list<string> $cc
+ * @param list<string> $bcc
  */
-function sendEmailMessage(array $recipients, string $subject, string $body): void
-{
-    if ($recipients === []) {
+function sendEmailMessage(
+    array $recipients,
+    string $subject,
+    string $body,
+    array $replyTo = [],
+    array $cc = [],
+    array $bcc = [],
+    ?string $fromOverride = null,
+    bool $autoSubmitted = false
+): void {
+    $envelopeRecipients = array_values(array_unique(array_merge($recipients, $cc, $bcc)));
+    if ($envelopeRecipients === []) {
         throw new RuntimeException('No recipients configured for email');
     }
 
     $mailConfig = mailConfig();
-    $from = mailFrom();
+    $from = $fromOverride ?? mailFrom();
+    if (filter_var($from, FILTER_VALIDATE_EMAIL) === false) {
+        throw new RuntimeException('Invalid sender address');
+    }
+
     $subject = trim(str_replace(["\r", "\n"], ' ', $subject));
     if ($subject === '') {
         throw new RuntimeException('Empty email subject');
@@ -1143,10 +1423,25 @@ function sendEmailMessage(array $recipients, string $subject, string $body): voi
     if ($transport === 'mail') {
         $headers = [
             'From: ' . $from,
-            'MIME-Version: 1.0',
-            'Content-Type: text/plain; charset=UTF-8',
-            'Content-Transfer-Encoding: base64',
+            'To: ' . implode(', ', $recipients),
+            'Date: ' . date('r'),
+            'Message-ID: ' . generateMessageId(),
         ];
+        if ($cc !== []) {
+            $headers[] = 'Cc: ' . implode(', ', $cc);
+        }
+        if ($bcc !== []) {
+            $headers[] = 'Bcc: ' . implode(', ', $bcc);
+        }
+        if ($replyTo !== []) {
+            $headers[] = 'Reply-To: ' . implode(', ', $replyTo);
+        }
+        if ($autoSubmitted) {
+            $headers[] = 'Auto-Submitted: auto-replied';
+        }
+        $headers[] = 'MIME-Version: 1.0';
+        $headers[] = 'Content-Type: text/plain; charset=UTF-8';
+        $headers[] = 'Content-Transfer-Encoding: base64';
         $encodedBody = rtrim(chunk_split(base64_encode($body), 76, "\r\n"));
         if (!@mail(implode(', ', $recipients), encodeMailHeader($subject), $encodedBody, implode("\r\n", $headers))) {
             throw new RuntimeException('Failed to send email');
@@ -1159,7 +1454,7 @@ function sendEmailMessage(array $recipients, string $subject, string $body): voi
         if (!is_array($smtpConfig)) {
             throw new RuntimeException('Invalid SMTP configuration');
         }
-        sendSmtpEmail($smtpConfig, $from, $recipients, $subject, $body);
+        sendSmtpEmail($smtpConfig, $from, $recipients, $cc, $bcc, $subject, $body, $replyTo, $autoSubmitted);
         return;
     }
 
@@ -1174,7 +1469,12 @@ function sendEmailMessage(array $recipients, string $subject, string $body): voi
  */
 function resolveEmailRecipients(mixed $to, array $post): array
 {
-    $entries = is_array($to) ? $to : [$to];
+    if (is_array($to) && !array_is_list($to)) {
+        // A single {"field": "name"} reference object.
+        $entries = [$to];
+    } else {
+        $entries = is_array($to) ? $to : [$to];
+    }
     $recipients = [];
 
     foreach ($entries as $entry) {
@@ -1196,7 +1496,7 @@ function resolveEmailRecipients(mixed $to, array $post): array
     return array_values(array_unique($recipients));
 }
 
-function sendConfiguredEmails(mixed $emailConfigs, array $post): void
+function sendConfiguredEmails(mixed $emailConfigs, array $post, int &$sentCount = 0): void
 {
     if (!is_array($emailConfigs)) {
         throw new RuntimeException('Invalid emails configuration');
@@ -1210,6 +1510,30 @@ function sendConfiguredEmails(mixed $emailConfigs, array $post): void
         $validRecipients = resolveEmailRecipients($emailConfig['to'] ?? null, $post);
         if ($validRecipients === []) {
             throw new RuntimeException('No recipients configured for email');
+        }
+
+        $replyTo = array_key_exists('replyTo', $emailConfig)
+            ? resolveEmailRecipients($emailConfig['replyTo'], $post)
+            : [];
+        $cc = array_key_exists('cc', $emailConfig)
+            ? resolveEmailRecipients($emailConfig['cc'], $post)
+            : [];
+        $bcc = array_key_exists('bcc', $emailConfig)
+            ? resolveEmailRecipients($emailConfig['bcc'], $post)
+            : [];
+
+        $fromOverride = null;
+        if (array_key_exists('from', $emailConfig)) {
+            $fromList = resolveEmailRecipients($emailConfig['from'], $post);
+            if (count($fromList) !== 1) {
+                throw new RuntimeException('Email "from" must resolve to exactly one address');
+            }
+            $fromOverride = $fromList[0];
+        }
+
+        $autoSubmitted = $emailConfig['autoSubmitted'] ?? false;
+        if (!is_bool($autoSubmitted)) {
+            throw new RuntimeException('"autoSubmitted" must be boolean');
         }
 
         $subject = $emailConfig['subject'] ?? null;
@@ -1226,6 +1550,23 @@ function sendConfiguredEmails(mixed $emailConfigs, array $post): void
             throw new RuntimeException('Invalid email fields');
         }
 
+        $fieldLabels = [];
+        if (array_is_list($fields)) {
+            foreach ($fields as $field) {
+                if (!is_string($field)) {
+                    throw new RuntimeException('Invalid email field name');
+                }
+                $fieldLabels[] = [$field, $field];
+            }
+        } else {
+            foreach ($fields as $field => $label) {
+                if (!is_string($field) || !is_string($label)) {
+                    throw new RuntimeException('Invalid email field label mapping');
+                }
+                $fieldLabels[] = [$field, $label];
+            }
+        }
+
         $text = $emailConfig['text'] ?? '';
         if (!is_string($text)) {
             throw new RuntimeException('Invalid email static text');
@@ -1234,19 +1575,26 @@ function sendConfiguredEmails(mixed $emailConfigs, array $post): void
         $lines = [];
         if ($text !== '') {
             $lines[] = $text;
-            if ($fields !== []) {
+            if ($fieldLabels !== []) {
                 $lines[] = '';
             }
         }
-        foreach ($fields as $field) {
-            if (!is_string($field)) {
-                throw new RuntimeException('Invalid email field name');
-            }
-            $lines[] = $field . ': ' . fieldValue($post, $field);
+        foreach ($fieldLabels as [$field, $label]) {
+            $lines[] = $label . ': ' . fieldValue($post, $field);
         }
 
         $body = implode("\r\n", $lines);
-        sendEmailMessage($validRecipients, $subject, $body);
+        sendEmailMessage(
+            $validRecipients,
+            $subject,
+            $body,
+            $replyTo,
+            $cc,
+            $bcc,
+            $fromOverride,
+            $autoSubmitted
+        );
+        $sentCount++;
     }
 }
 
@@ -1271,86 +1619,576 @@ function abortWithHttpError(int $status): never
     }
 
     http_response_code($status);
+
+    // Apache's ErrorDocument is not reliably applied to PHP-generated
+    // responses (especially with PHP-FPM/proxy setups), so serve the matching
+    // custom error page from public/ directly when one exists.
+    $errorPage = PUBLIC_DIR . DIRECTORY_SEPARATOR . $status . '.html';
+    if (is_file($errorPage)) {
+        header('Content-Type: text/html; charset=UTF-8');
+        readfile($errorPage);
+    }
+
     exit;
 }
 
-$requestPath = requestPath();
+function isSameOriginRequest(bool $requireHeader = false): bool
+{
+    $source = $_SERVER['HTTP_ORIGIN'] ?? '';
+    if (!is_string($source) || trim($source) === '') {
+        $source = $_SERVER['HTTP_REFERER'] ?? '';
+    }
+    if (!is_string($source) || trim($source) === '') {
+        // Non-browser clients typically omit both headers.
+        return !$requireHeader;
+    }
 
-// Server-side page corresponding to the request path (the same file GET serves).
-$getTarget = resolveGetTarget($requestPath);
-$getBody = $getTarget !== null ? file_get_contents($getTarget) : null;
+    $sourceParts = parse_url($source);
+    if (!is_array($sourceParts) || !isset($sourceParts['host'])) {
+        return false;
+    }
 
-$formId = $_POST['form_id'] ?? null;
-if (!is_string($formId) || !preg_match('/^[A-Za-z0-9_.-]{1,100}$/', $formId)) {
-    abortWithHttpError(400);
+    $hostHeader = $_SERVER['HTTP_HOST'] ?? '';
+    if (!is_string($hostHeader) || $hostHeader === '') {
+        return false;
+    }
+
+    $hostParts = parse_url('http://' . $hostHeader);
+    if (!is_array($hostParts) || !isset($hostParts['host'])) {
+        return false;
+    }
+
+    if (strtolower($sourceParts['host']) !== strtolower($hostParts['host'])) {
+        return false;
+    }
+
+    $sourceScheme = strtolower($sourceParts['scheme'] ?? '');
+    $sourcePort = $sourceParts['port'] ?? ($sourceScheme === 'https' ? 443 : ($sourceScheme === 'http' ? 80 : null));
+    $hostPort = $hostParts['port'] ?? null;
+
+    if ($hostPort !== null && $sourcePort !== null && $hostPort !== $sourcePort) {
+        return false;
+    }
+
+    return true;
 }
 
-try {
-    if ($getBody === null || $getBody === false) {
-        throw new FormRequestException('No server-side page found for this path');
-    }
+function clientIp(): string
+{
+    $remote = $_SERVER['REMOTE_ADDR'] ?? 'unknown';
+    $remote = is_string($remote) && $remote !== '' ? $remote : 'unknown';
 
-    $dom = parsePageHtml($getBody);
+    $httpConfig = appConfig()['http'] ?? [];
+    $trustedProxies = is_array($httpConfig) ? ($httpConfig['trusted_proxies'] ?? []) : [];
 
-    $form = findFormById($dom, $formId);
-    if ($form === null) {
-        throw new FormRequestException('Form not found by id');
-    }
-
-    $config = loadFormConfig($dom, $formId);
-
-    // Validate using both HTML constraints and JSON rules.
-    $controls = collectFormControls($form);
-    $errors = [];
-
-    foreach ($controls as $fieldName => $fieldControls) {
-        foreach (validateHtmlControls($fieldControls, fieldValue($_POST, $fieldName)) as $error) {
-            $errors[$fieldName][] = $error;
+    if (is_array($trustedProxies) && in_array($remote, $trustedProxies, true)) {
+        $forwarded = $_SERVER['HTTP_X_FORWARDED_FOR'] ?? '';
+        if (is_string($forwarded) && $forwarded !== '') {
+            foreach (array_reverse(explode(',', $forwarded)) as $part) {
+                $ip = trim($part);
+                if (filter_var($ip, FILTER_VALIDATE_IP) === false) {
+                    continue;
+                }
+                if (in_array($ip, $trustedProxies, true)) {
+                    continue;
+                }
+                return $ip;
+            }
         }
     }
 
-    foreach (validateJsonRules($config['validation'] ?? null, $_POST) as $fieldName => $fieldErrors) {
-        foreach ($fieldErrors as $error) {
-            $errors[$fieldName][] = $error;
-        }
+    return $remote;
+}
+
+function pruneDirectoryFiles(string $directory, int $maxAgeSeconds): void
+{
+    $entries = @scandir($directory);
+    if (!is_array($entries)) {
+        return;
     }
 
-    if ($errors !== []) {
-        $resolvedErrors = [];
-        foreach ($errors as $fieldName => $fieldErrors) {
-            foreach ($fieldErrors as $error) {
-                $resolvedErrors[$fieldName][] = resolveValidationMessage($config, $error);
+    $cutoff = time() - max(1, $maxAgeSeconds);
+    foreach ($entries as $entry) {
+        if ($entry === '.' || $entry === '..') {
+            continue;
+        }
+        $path = $directory . DIRECTORY_SEPARATOR . $entry;
+        if (!is_file($path)) {
+            continue;
+        }
+        $mtime = @filemtime($path);
+        if ($mtime !== false && $mtime < $cutoff) {
+            @unlink($path);
+        }
+    }
+}
+
+function checkRateLimit(mixed $config, string $formId, string $path): bool
+{
+    if (!is_array($config)) {
+        throw new RuntimeException('Invalid rateLimit configuration');
+    }
+
+    $max = $config['max'] ?? null;
+    $window = $config['window'] ?? null;
+    if (!is_int($max) || $max < 1) {
+        throw new RuntimeException('Invalid rateLimit max configuration');
+    }
+    if (!is_int($window) || $window < 1) {
+        throw new RuntimeException('Invalid rateLimit window configuration');
+    }
+
+    $ip = clientIp();
+
+    $directory = APP_ROOT . '/data/rate-limit';
+    if (!is_dir($directory) && !@mkdir($directory, 0700, true) && !is_dir($directory)) {
+        throw new RuntimeException('Unable to create rate limit directory');
+    }
+
+    $key = hash('sha256', $ip . "\0" . $path . "\0" . $formId);
+    $file = $directory . DIRECTORY_SEPARATOR . $key . '.json';
+
+    $handle = @fopen($file, 'c+');
+    if ($handle === false) {
+        throw new RuntimeException('Unable to open rate limit file');
+    }
+
+    $locked = false;
+
+    try {
+        if (!flock($handle, LOCK_EX)) {
+            throw new RuntimeException('Unable to lock rate limit file');
+        }
+        $locked = true;
+
+        $raw = stream_get_contents($handle);
+        $timestamps = [];
+        if (is_string($raw) && $raw !== '') {
+            $decoded = json_decode($raw, true);
+            if (is_array($decoded)) {
+                foreach ($decoded as $timestamp) {
+                    if (is_int($timestamp) || is_float($timestamp)) {
+                        $timestamps[] = (int) $timestamp;
+                    }
+                }
             }
         }
 
-        $formErrorMessage = is_string($config['errorMessage'] ?? null)
-            ? $config['errorMessage']
-            : '';
+        $now = time();
+        $cutoff = $now - $window;
+        $timestamps = array_values(array_filter(
+            $timestamps,
+            static fn (int $timestamp): bool => $timestamp > $cutoff
+        ));
 
-        applySubmittedValues($form, $_POST);
-        injectValidationErrors($dom, $form, $controls, $resolvedErrors, $formErrorMessage);
-        renderHtml($dom, 422);
+        if (count($timestamps) >= $max) {
+            return false;
+        }
+
+        $timestamps[] = $now;
+        if (!ftruncate($handle, 0) || rewind($handle) === false || fwrite($handle, json_encode($timestamps)) === false) {
+            throw new RuntimeException('Unable to write rate limit file');
+        }
+        fflush($handle);
+
+        if (random_int(1, 100) === 1) {
+            pruneDirectoryFiles($directory, max(86400, $window));
+        }
+
+        return true;
+    } finally {
+        if ($locked) {
+            flock($handle, LOCK_UN);
+        }
+        fclose($handle);
+    }
+}
+
+function clearSubmissionReservation(?string $file): void
+{
+    if ($file !== null && $file !== '' && is_file($file)) {
+        @unlink($file);
+    }
+}
+
+function isDuplicateSubmission(int $window, string $formId, string $path, ?string &$reservationFile = null): bool
+{
+    $reservationFile = null;
+    if ($window < 1) {
+        return false;
     }
 
-    // Validation passed: perform the configured backend work.
+    $post = $_POST;
+    ksort($post);
+    $signature = json_encode($post, JSON_UNESCAPED_UNICODE);
+    if (!is_string($signature)) {
+        throw new RuntimeException('Unable to encode submission for dedupe');
+    }
+
+    $directory = APP_ROOT . '/data/dedupe';
+    if (!is_dir($directory) && !@mkdir($directory, 0700, true) && !is_dir($directory)) {
+        throw new RuntimeException('Unable to create dedupe directory');
+    }
+
+    $key = hash('sha256', clientIp() . "\0" . $path . "\0" . $formId . "\0" . $signature);
+    $file = $directory . DIRECTORY_SEPARATOR . $key . '.json';
+    $reservationFile = $file;
+
+    $handle = @fopen($file, 'c+');
+    if ($handle === false) {
+        throw new RuntimeException('Unable to open dedupe file');
+    }
+
+    $locked = false;
+
     try {
-        if (isset($config['emails'])) {
-            sendConfiguredEmails($config['emails'], $_POST);
+        if (!flock($handle, LOCK_EX)) {
+            throw new RuntimeException('Unable to lock dedupe file');
         }
+        $locked = true;
+
+        $raw = trim((string) stream_get_contents($handle));
+        $now = time();
+        $last = ctype_digit($raw) ? (int) $raw : 0;
+        $duplicate = $last > 0 && ($now - $last) < $window;
+
+        if (!$duplicate) {
+            if (!ftruncate($handle, 0) || rewind($handle) === false || fwrite($handle, (string) $now) === false) {
+                throw new RuntimeException('Unable to write dedupe file');
+            }
+            fflush($handle);
+
+            if (random_int(1, 100) === 1) {
+                pruneDirectoryFiles($directory, 86400);
+            }
+        }
+
+        return $duplicate;
+    } finally {
+        if ($locked) {
+            flock($handle, LOCK_UN);
+        }
+        fclose($handle);
+    }
+}
+
+/**
+ * @return list<array<string, mixed>>
+ */
+function normalizeActions(array $config): array
+{
+    if (array_key_exists('actions', $config)) {
+        $actions = $config['actions'];
+        if (!is_array($actions) || !array_is_list($actions)) {
+            throw new RuntimeException('"actions" configuration must be a list');
+        }
+    } else {
+        // Backward compatibility with older top-level database/emails config.
+        $actions = [];
+
         if (isset($config['database'])) {
-            storeInDatabase($config['database'], $_POST);
+            if (!is_array($config['database'])) {
+                throw new RuntimeException('Invalid database configuration');
+            }
+            $operations = array_is_list($config['database']) ? $config['database'] : [$config['database']];
+            foreach ($operations as $operation) {
+                if (!is_array($operation)) {
+                    throw new RuntimeException('Invalid database action');
+                }
+                $operation['type'] = 'database';
+                $actions[] = $operation;
+            }
         }
-    } catch (Throwable $e) {
-        error_log('Form processing failed: ' . $e->getMessage());
-        abortWithHttpError(500);
+
+        if (isset($config['emails'])) {
+            if (!is_array($config['emails'])) {
+                throw new RuntimeException('Invalid emails configuration');
+            }
+            foreach ($config['emails'] as $email) {
+                if (!is_array($email)) {
+                    throw new RuntimeException('Invalid email action');
+                }
+                $email['type'] = 'email';
+                $actions[] = $email;
+            }
+        }
+    }
+
+    $supportedTypes = ['database', 'email', 'redirect'];
+    foreach ($actions as $action) {
+        if (!is_array($action) || !is_string($action['type'] ?? null)) {
+            throw new RuntimeException('Each action must be an object with a string "type"');
+        }
+        if (!in_array($action['type'], $supportedTypes, true)) {
+            throw new RuntimeException('Unsupported action type: ' . $action['type']);
+        }
+    }
+
+    return $actions;
+}
+
+/**
+ * @param array<string, mixed> $action
+ * @return array{url:string, status:int}
+ */
+function resolveRedirectAction(array $action): array
+{
+    $url = $action['url'] ?? null;
+    if (!is_string($url)) {
+        throw new RuntimeException('Redirect action requires a string "url"');
+    }
+    $url = trim($url);
+    if ($url === '' || preg_match('/[\r\n]/', $url) === 1) {
+        throw new RuntimeException('Invalid redirect URL');
+    }
+    if (str_starts_with($url, '//')) {
+        throw new RuntimeException('Protocol-relative redirect URLs are not allowed');
+    }
+
+    $parts = parse_url($url);
+    if ($parts === false) {
+        throw new RuntimeException('Invalid redirect URL');
+    }
+    if (isset($parts['scheme'])) {
+        $scheme = strtolower($parts['scheme']);
+        if (!in_array($scheme, ['http', 'https'], true) || !isset($parts['host'])) {
+            throw new RuntimeException('Redirect URL must be relative or http(s)');
+        }
+    }
+
+    $status = $action['status'] ?? 303;
+    if (!is_int($status) || !in_array($status, [301, 302, 303, 307, 308], true)) {
+        throw new RuntimeException('Invalid redirect status code');
+    }
+
+    return ['url' => $url, 'status' => $status];
+}
+
+/**
+ * @param list<array<string, mixed>> $actions
+ * @return array{url:string, status:int}|null
+ */
+function findRedirectAction(array $actions): ?array
+{
+    $redirect = null;
+
+    foreach ($actions as $action) {
+        if ($action['type'] !== 'redirect') {
+            continue;
+        }
+        if ($redirect !== null) {
+            throw new RuntimeException('Multiple redirect actions configured');
+        }
+        $redirect = resolveRedirectAction($action);
+    }
+
+    return $redirect;
+}
+
+function redirectResponse(string $url, int $status): never
+{
+    while (ob_get_level() > 0) {
+        ob_end_clean();
+    }
+
+    http_response_code($status);
+    header('Location: ' . $url);
+    exit;
+}
+
+/**
+ * @param array<string, mixed> $config
+ * @param array{url:string, status:int}|null $redirectAction
+ */
+function sendSuccessResponse(DOMDocument $dom, DOMElement $form, array $config, ?array $redirectAction): never
+{
+    if ($redirectAction !== null) {
+        redirectResponse($redirectAction['url'], $redirectAction['status']);
     }
 
     replaceFormWithSuccess($dom, $form, $config);
     renderHtml($dom, 200);
-} catch (FormRequestException $e) {
-    error_log('Form request rejected: ' . $e->getMessage());
-    abortWithHttpError(400);
-} catch (Throwable $e) {
-    error_log('Form handling failed: ' . $e->getMessage());
-    abortWithHttpError(500);
+}
+
+/**
+ * Execute actions in order. Database inserts run inside a transaction that is
+ * committed only after all actions succeed; redirects are applied afterwards.
+ */
+function executeFormActions(
+    array $actions,
+    array $post,
+    string $formId,
+    string $path,
+    ?string $dedupeFile = null
+): void {
+    $pdo = null;
+    $ownTransaction = false;
+    $emailsSent = 0;
+    $emailTotal = count(array_filter(
+        $actions,
+        static fn (array $action): bool => $action['type'] === 'email'
+    ));
+    $currentAction = 'validation';
+
+    try {
+        foreach ($actions as $action) {
+            $type = $action['type'];
+            $currentAction = $type;
+
+            if ($type === 'database') {
+                $pdo = database();
+                if (!$pdo->inTransaction()) {
+                    $pdo->beginTransaction();
+                    $ownTransaction = true;
+                }
+                storeInDatabase($action, $post);
+            } elseif ($type === 'email') {
+                sendConfiguredEmails([$action], $post, $emailsSent);
+            } elseif ($type === 'redirect') {
+                // The redirect response is applied after all actions succeed.
+                continue;
+            } else {
+                throw new RuntimeException('Unsupported action type: ' . $type);
+            }
+        }
+
+        if ($ownTransaction && $pdo instanceof PDO) {
+            $pdo->commit();
+        }
+    } catch (Throwable $e) {
+        if ($ownTransaction && $pdo instanceof PDO && $pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        clearSubmissionReservation($dedupeFile);
+
+        error_log(sprintf(
+            'Form processing failed for "%s" at %s during "%s" after %d/%d email(s): %s',
+            $formId,
+            $path,
+            $currentAction,
+            $emailsSent,
+            $emailTotal,
+            $e->getMessage()
+        ));
+        abortWithHttpError(500);
+    }
+}
+
+function runFormProcessor(): void
+{
+    if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+        header('Allow: POST');
+        abortWithHttpError(405);
+    }
+
+    $requestPath = requestPath();
+
+    // Server-side page corresponding to the request path (the same file GET serves).
+    $getTarget = resolveGetTarget($requestPath);
+    $getBody = $getTarget !== null ? file_get_contents($getTarget) : null;
+
+    $formId = $_POST['form_id'] ?? null;
+    if (!is_string($formId) || !preg_match('/^[A-Za-z0-9_.-]{1,100}$/', $formId)) {
+        abortWithHttpError(400);
+    }
+
+    $dedupeFile = null;
+
+    try {
+        if ($getBody === null || $getBody === false) {
+            throw new FormRequestException('No server-side page found for this path');
+        }
+
+        $dom = parsePageHtml($getBody);
+
+        $form = findFormById($dom, $formId);
+        if ($form === null) {
+            throw new FormRequestException('Form not found by id');
+        }
+
+        $config = loadFormConfig($dom, $formId);
+        $actions = normalizeActions($config);
+        $redirectAction = findRedirectAction($actions);
+
+        if (array_key_exists('sameOrigin', $config)) {
+            $sameOrigin = $config['sameOrigin'];
+            if (!is_bool($sameOrigin) && $sameOrigin !== 'strict') {
+                throw new RuntimeException('"sameOrigin" configuration must be boolean or "strict"');
+            }
+            if ($sameOrigin !== false && !isSameOriginRequest($sameOrigin === 'strict')) {
+                abortWithHttpError(403);
+            }
+        }
+
+        if (array_key_exists('honeypot', $config)) {
+            if (!is_string($config['honeypot']) || trim($config['honeypot']) === '') {
+                throw new RuntimeException('Invalid honeypot configuration');
+            }
+            if (fieldValue($_POST, $config['honeypot']) !== '') {
+                // Pretend success for bots so they get no feedback.
+                sendSuccessResponse($dom, $form, $config, $redirectAction);
+            }
+        }
+
+        if (array_key_exists('rateLimit', $config)) {
+            if (!checkRateLimit($config['rateLimit'], $formId, $requestPath)) {
+                abortWithHttpError(429);
+            }
+        }
+
+        // Validate using both HTML constraints and JSON rules.
+        $controls = collectFormControls($form);
+        $errors = [];
+
+        foreach ($controls as $fieldName => $fieldControls) {
+            foreach (validateHtmlControls($fieldControls, fieldValue($_POST, $fieldName)) as $error) {
+                $errors[$fieldName][] = $error;
+            }
+        }
+
+        foreach (validateJsonRules($config['validation'] ?? null, $_POST) as $fieldName => $fieldErrors) {
+            foreach ($fieldErrors as $error) {
+                $errors[$fieldName][] = $error;
+            }
+        }
+
+        if ($errors !== []) {
+            $resolvedErrors = [];
+            foreach ($errors as $fieldName => $fieldErrors) {
+                foreach ($fieldErrors as $error) {
+                    $resolvedErrors[$fieldName][] = resolveValidationMessage($config, $fieldName, $error);
+                }
+            }
+
+            $formErrorMessage = is_string($config['errorMessage'] ?? null)
+                ? $config['errorMessage']
+                : '';
+
+            applySubmittedValues($form, $_POST);
+            injectValidationErrors($dom, $form, $controls, $resolvedErrors, $formErrorMessage);
+            renderHtml($dom, 422);
+        }
+
+        if (array_key_exists('dedupeWindow', $config)) {
+            $dedupeWindow = $config['dedupeWindow'];
+            if (!is_int($dedupeWindow) || $dedupeWindow < 0) {
+                throw new RuntimeException('Invalid dedupeWindow configuration');
+            }
+            if ($dedupeWindow > 0 && isDuplicateSubmission($dedupeWindow, $formId, $requestPath, $dedupeFile)) {
+                sendSuccessResponse($dom, $form, $config, $redirectAction);
+            }
+        }
+
+        executeFormActions($actions, $_POST, $formId, $requestPath, $dedupeFile);
+
+        sendSuccessResponse($dom, $form, $config, $redirectAction);
+    } catch (FormRequestException $e) {
+        clearSubmissionReservation($dedupeFile);
+        error_log(sprintf('Form request rejected for "%s" at %s: %s', $formId, $requestPath, $e->getMessage()));
+        abortWithHttpError(400);
+    } catch (Throwable $e) {
+        clearSubmissionReservation($dedupeFile);
+        error_log(sprintf('Form handling failed for "%s" at %s: %s', $formId, $requestPath, $e->getMessage()));
+        abortWithHttpError(500);
+    }
 }

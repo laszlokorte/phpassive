@@ -21,6 +21,12 @@ return [
         // 'password' => 'secret',
     ],
 
+    'http' => [
+        // If Apache runs behind a trusted reverse proxy, list the proxy IPs
+        // here so X-Forwarded-For can be used by the rate limiter.
+        'trusted_proxies' => [],
+    ],
+
     'mail' => [
         // 'smtp' for authenticated SMTP delivery, or 'mail' for PHP mail().
         'transport' => 'smtp',
