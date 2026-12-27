@@ -6,9 +6,16 @@ $tempRoot = sys_get_temp_dir() . '/phpassive-tests-' . bin2hex(random_bytes(6));
 mkdir($tempRoot, 0700, true);
 mkdir($tempRoot . '/public', 0700, true);
 mkdir($tempRoot . '/data', 0700, true);
+$testPasswordHash = password_hash('secret-pass', PASSWORD_DEFAULT);
 file_put_contents(
     $tempRoot . '/config.php',
-    "<?php return ['http' => ['trusted_proxies' => ['10.0.0.1']]];\n"
+    "<?php return ["
+    . "'database' => ['driver' => 'sqlite', 'sqlite_path' => " . var_export($tempRoot . '/data/forms.sqlite', true) . "], "
+    . "'http' => ['trusted_proxies' => ['10.0.0.1']], "
+    . "'auth' => ['session_name' => 'test_auth', 'login_path' => '/login/', 'users' => ["
+    . "'premium' => ['password_hash' => " . var_export($testPasswordHash, true) . ", 'roles' => ['premium-member']]"
+    . "]]"
+    . "];\n"
 );
 
 define('APP_ROOT', $tempRoot);
@@ -93,6 +100,11 @@ check($errors[0]['key'] === 'min' && $errors[0]['params']['min'] === '2024-01-01
 
 check(validateHtmlControls([$date], '2024-06-15') === [], 'date valid');
 
+// Invalid UTF-8 submitted to a pattern must be a validation error, not a 500.
+$patternControl = controlFromHtml('<input name="code" pattern="[a-z]+">');
+$errors = validateHtmlControls([$patternControl], "\xFF");
+check($errors !== [] && $errors[0]['key'] === 'pattern', 'invalid UTF-8 pattern check');
+
 $time = controlFromHtml('<input name="t" type="time">');
 $errors = validateHtmlControls([$time], '25:00');
 check($errors[0]['key'] === 'time', 'time format invalid');
@@ -133,6 +145,12 @@ $_SERVER['HTTP_ORIGIN'] = 'https://example.com';
 check(isSameOriginRequest(true), 'matching origin');
 $_SERVER['HTTP_ORIGIN'] = 'https://evil.example';
 check(!isSameOriginRequest(false), 'mismatched origin');
+$_SERVER['HTTP_ORIGIN'] = 'ftp://example.com';
+check(!isSameOriginRequest(true), 'non-http origin rejected');
+$_SERVER['HTTP_HOST'] = 'example.com/path';
+$_SERVER['HTTP_ORIGIN'] = 'https://example.com/path';
+check(!isSameOriginRequest(true), 'invalid Host header rejected');
+$_SERVER['HTTP_HOST'] = 'example.com';
 unset($_SERVER['HTTP_ORIGIN'], $_SERVER['HTTP_REFERER']);
 check(isSameOriginRequest(false), 'missing origin allowed in non-strict mode');
 check(!isSameOriginRequest(true), 'missing origin rejected in strict mode');
@@ -182,6 +200,156 @@ try {
     $badRedirectRejected = true;
 }
 check($badRedirectRejected, 'protocol-relative redirect rejected');
+
+// Local URL and hidden-path hardening.
+check(isLocalUrlPath('/downloads/?x=a%20b'), 'local path with encoded space allowed');
+check(!isLocalUrlPath('/\\evil.example'), 'backslash local path rejected');
+check(!isLocalUrlPath('/%5cevil.example'), 'encoded backslash local path rejected');
+check(!isLocalUrlPath('//evil.example'), 'protocol-relative local path rejected');
+check(!isLocalUrlPath("/ok\n"), 'control character local path rejected');
+check(hasHiddenPathSegment('/.htaccess'), 'hidden file segment detected');
+check(hasHiddenPathSegment('/downloads/../secret'), 'parent segment detected');
+check(!hasHiddenPathSegment('/downloads/example.txt'), 'normal path accepted');
+
+file_put_contents($tempRoot . '/public/.secret', '<form id="x"></form>');
+check(resolveGetTarget('/.secret') === null, 'resolveGetTarget rejects hidden files');
+
+$badBackslashRedirect = false;
+try {
+    resolveRedirectAction(['type' => 'redirect', 'url' => '/\\evil.example']);
+} catch (Throwable) {
+    $badBackslashRedirect = true;
+}
+check($badBackslashRedirect, 'backslash redirect URL rejected');
+
+$badEncodedRedirect = false;
+try {
+    resolveRedirectAction(['type' => 'redirect', 'url' => '%2f%2fevil.example']);
+} catch (Throwable) {
+    $badEncodedRedirect = true;
+}
+check($badEncodedRedirect, 'encoded protocol-relative redirect rejected');
+
+// Push action and subscription storage.
+$pushAction = [
+    'type' => 'push',
+    'channel' => 'contact',
+    'title' => 'Hi {name}',
+    'body' => '{message}',
+];
+$pushActions = normalizeActions(['actions' => [$pushAction]]);
+check($pushActions[0]['type'] === 'push', 'push action normalized');
+check(renderNotificationTemplate('Hi {name}', ['name' => 'Ada']) === 'Hi Ada', 'push template');
+
+$pushSubscription = validatePushSubscription([
+    'endpoint' => 'https://push.example/abc',
+    'keys' => ['p256dh' => 'test-p256dh', 'auth' => 'test-auth'],
+]);
+check($pushSubscription['endpoint'] === 'https://push.example/abc', 'push subscription validation');
+
+$badPushRejected = false;
+try {
+    validatePushSubscription([
+        'endpoint' => 'http://push.example/abc',
+        'keys' => ['p256dh' => 'test-p256dh', 'auth' => 'test-auth'],
+    ]);
+} catch (Throwable) {
+    $badPushRejected = true;
+}
+check($badPushRejected, 'non-https push endpoint rejected');
+
+$badPushKeysRejected = false;
+try {
+    validatePushSubscription([
+        'endpoint' => 'https://push.example/abc',
+        'keys' => ['p256dh' => 'not valid!', 'auth' => 'test-auth'],
+    ]);
+} catch (Throwable) {
+    $badPushKeysRejected = true;
+}
+check($badPushKeysRejected, 'invalid push key characters rejected');
+
+storePushSubscription('contact', $pushSubscription);
+$stored = loadPushSubscriptions('contact');
+check(
+    count($stored) === 1 && $stored[0]['endpoint'] === 'https://push.example/abc',
+    'push subscription stored'
+);
+deletePushSubscription('contact', 'https://push.example/abc');
+check(loadPushSubscriptions('contact') === [], 'push subscription deleted');
+
+// With no subscribers the push action returns without contacting a push service.
+sendPushNotification($pushAction, ['name' => 'Ada', 'message' => 'Hello']);
+check(true, 'push action without subscribers is a no-op');
+
+// Auth helpers and session login.
+check(sanitizeReturnPath('/downloads/x?y=1') === '/downloads/x?y=1', 'local return path allowed');
+check(sanitizeReturnPath('https://evil.example') === '/', 'external return URL rejected');
+check(sanitizeReturnPath('//evil.example') === '/', 'protocol-relative return URL rejected');
+check(sanitizeReturnPath('/\\evil.example') === '/', 'backslash return URL rejected');
+check(sanitizeReturnPath('/%5cevil.example') === '/', 'encoded backslash return URL rejected');
+check(normalizeLoginPath('/login/admin/') === '/login/admin/', 'absolute login path accepted');
+check(normalizeLoginPath('//evil.example') === null, 'protocol-relative login path rejected');
+check(normalizeLoginPath('login/') === null, 'relative login path rejected');
+check(normalizeLoginPath("/login\nadmin") === null, 'login path with newline rejected');
+check(normalizeLoginPath('/\\evil.example') === null, 'login path with backslash rejected');
+check(normalizeLoginPath('') === null, 'empty login path rejected');
+check(authLoginUrl(['return' => '/downloads/']) === '/login/?return=%2Fdownloads%2F', 'login URL built');
+check(
+    authLoginUrl(['return' => '/admin/push/'], '/login/admin/') === '/login/admin/?return=%2Fadmin%2Fpush%2F',
+    'login URL override'
+);
+check(
+    authLoginUrl(['return' => '/downloads/'], null) === '/login/?return=%2Fdownloads%2F',
+    'login URL falls back to configured path'
+);
+check(
+    authLoginUrl(['return' => '/downloads/'], '//evil.example') === '/login/?return=%2Fdownloads%2F',
+    'invalid login override falls back to configured path'
+);
+
+$authUser = findAuthUser('premium');
+check(
+    $authUser !== null && $authUser['roles'] === ['premium-member'],
+    'auth user roles loaded'
+);
+check(!attemptAuthLogin('premium', 'wrong-pass'), 'wrong password rejected');
+check(attemptAuthLogin('premium', 'secret-pass'), 'correct password accepted');
+check(hasAuthRole('premium-member'), 'session role granted');
+check(!hasAuthRole('admin'), 'missing role rejected');
+check(isAuthorizedForRoles(['premium-member']), 'role list authorized');
+check(!isAuthorizedForRoles(['admin']), 'role list denies missing role');
+logoutAuth();
+check(!hasAuthRole('premium-member'), 'logout clears session');
+
+// Login/logout actions and dynamic redirect targets.
+$loginAction = ['type' => 'login', 'failureMessage' => 'Login failed'];
+$authActions = normalizeActions(['actions' => [$loginAction, ['type' => 'logout'], ['type' => 'redirect', 'urlField' => 'return', 'url' => '/']]]);
+check(array_column($authActions, 'type') === ['login', 'logout', 'redirect'], 'auth actions normalized');
+
+$loginFailed = false;
+try {
+    executeFormActions([$loginAction], ['username' => 'premium', 'password' => 'wrong'], 'login', '/login/');
+} catch (FormActionUserException $e) {
+    $loginFailed = $e->getMessage() === 'Login failed';
+}
+check($loginFailed, 'login action failure throws user exception');
+
+executeFormActions([$loginAction], ['username' => 'premium', 'password' => 'secret-pass'], 'login', '/login/');
+check(hasAuthRole('premium-member'), 'login action sets session');
+executeFormActions([['type' => 'logout']], [], 'logout', '/downloads/');
+check(!hasAuthRole('premium-member'), 'logout action clears session');
+
+$dynamicRedirect = findRedirectAction([['type' => 'redirect', 'urlField' => 'return', 'url' => '/']]);
+check(
+    $dynamicRedirect !== null && $dynamicRedirect['urlField'] === 'return',
+    'dynamic redirect parsed'
+);
+$_GET['return'] = '/downloads/';
+check(resolveRedirectTarget($dynamicRedirect) === '/downloads/', 'redirect uses local return field');
+$_GET['return'] = 'https://evil.example';
+check(resolveRedirectTarget($dynamicRedirect) === '/', 'redirect rejects non-local field');
+unset($_GET['return']);
 
 // Cleanup temporary test root.
 $iterator = new RecursiveIteratorIterator(

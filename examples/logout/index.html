@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="de">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <title>Abmelden</title>
+        <style>
+            body {
+                font-family:
+                    system-ui,
+                    -apple-system,
+                    sans-serif;
+                max-width: 28rem;
+                margin: 3rem auto;
+                padding: 0 1rem;
+                line-height: 1.5;
+            }
+
+            button {
+                margin-top: 1rem;
+                padding: 0.6rem 1.2rem;
+                font: inherit;
+                cursor: pointer;
+            }
+
+            button:focus-visible {
+                outline: 3px solid #005fcc;
+                outline-offset: 2px;
+            }
+        </style>
+    </head>
+    <body>
+        <main>
+            <h1>Abmelden</h1>
+            <p>Möchten Sie sich von dieser Sitzung abmelden?</p>
+
+            <form id="logout" method="post" action="">
+                <input type="hidden" name="form_id" value="logout" />
+                <button type="submit">Abmelden</button>
+            </form>
+        </main>
+
+        <script type="application/json" id="form-config-logout">
+            {
+                "sameOrigin": true,
+                "actions": [
+                    {
+                        "type": "logout"
+                    },
+                    {
+                        "type": "redirect",
+                        "url": "/login/",
+                        "status": 303
+                    }
+                ]
+            }
+        </script>
+    </body>
+</html>

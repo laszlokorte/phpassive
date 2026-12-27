@@ -1,0 +1,3 @@
+# Protect /admin/** with role admin and send unauthenticated users to the admin login page.
+RewriteEngine On
+RewriteRule ^ /secure.php [L,QSA,E=REQUIRED_ROLE:admin,E=LOGIN_PATH:/login/admin/]

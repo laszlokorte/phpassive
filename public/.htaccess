@@ -8,21 +8,35 @@
 ErrorDocument 404 /404.html
 ErrorDocument 500 /500.html
 
+<IfModule mod_headers.c>
+    Header set X-Content-Type-Options "nosniff"
+    Header always set Referrer-Policy "strict-origin-when-cross-origin"
+    Header unset X-Powered-By
+</IfModule>
+
 <IfModule mod_rewrite.c>
     RewriteEngine On
 
     # If the app is deployed under a subdirectory, change this to /subdir/.
     RewriteBase /
 
-    # Never serve local configuration or SQLite data files directly.
+    # Never serve local configuration or sensitive files directly.
     RewriteRule ^config\.php - [F,L]
     RewriteRule ^data(?:/|$) - [F,L]
+    RewriteRule ^(?:composer\.(?:json|lock)|schema\.sql)$ - [F,L]
 
-    # Every POST, regardless of path, goes to the single process.php.
+    # Never serve dotfiles (for example .env, .git or .htaccess), except for
+    # ACME challenges under /.well-known/.
+    RewriteRule "(^|/)\.(?!well-known/)" - [F,L]
+
+    # Every POST, regardless of path, goes to the single process.php handler.
     # The original URI remains available in $_SERVER['REQUEST_URI'] for routing.
     # REQUEST_FILENAME + [L] is more portable than [END] and avoids a rewrite
-    # loop on the internal redirect to process.php.
+    # loop on the internal redirect to process.php. The PHP endpoints are
+    # excluded so they receive their own POST requests directly.
     RewriteCond %{REQUEST_METHOD} ^POST$
     RewriteCond %{REQUEST_FILENAME} !process\.php$
+    RewriteCond %{REQUEST_FILENAME} !push\.php$
+    RewriteCond %{REQUEST_FILENAME} !secure\.php$
     RewriteRule .* process.php [L,QSA]
 </IfModule>

@@ -9,6 +9,9 @@ if (!defined('PUBLIC_DIR')) {
     define('PUBLIC_DIR', APP_ROOT . '/public');
 }
 
+require_once __DIR__ . '/push.php';
+require_once __DIR__ . '/auth.php';
+
 // ---------------------------------------------------------------------------
 // Single POST handler for all paths.
 //
@@ -27,6 +30,10 @@ if (!defined('PUBLIC_DIR')) {
 // ---------------------------------------------------------------------------
 
 final class FormRequestException extends RuntimeException
+{
+}
+
+final class FormActionUserException extends RuntimeException
 {
 }
 
@@ -56,6 +63,35 @@ function stripBaseUrl(string $urlPath): ?string
     return null;
 }
 
+function hasHiddenPathSegment(string $path): bool
+{
+    foreach (explode('/', str_replace('\\', '/', $path)) as $segment) {
+        if ($segment === '') {
+            continue;
+        }
+        if ($segment[0] === '.') {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/**
+ * Reject control characters and backslashes, including percent-encoded ones.
+ * Browsers may normalize backslashes to slashes, which can turn a local path
+ * such as "/\\evil.example" into a protocol-relative redirect.
+ */
+function hasUnsafeUrlCharacters(string $value): bool
+{
+    if (preg_match('/[\x00-\x1F\x7F\\\\]/', $value) === 1) {
+        return true;
+    }
+
+    $decoded = rawurldecode($value);
+    return preg_match('/[\x00-\x1F\x7F\\\\]/', $decoded) === 1;
+}
+
 /**
  * Resolve the static file Apache would serve for a GET to the path.
  */
@@ -69,7 +105,11 @@ function resolveGetTarget(string $urlPath): ?string
     }
 
     $relative = rawurldecode($relativePath);
-    if (str_contains($relative, "\0")) {
+    if (
+        str_contains($relative, "\0")
+        || str_contains($relative, '\\')
+        || hasHiddenPathSegment($relative)
+    ) {
         return null;
     }
     $relative = ltrim($relative, '/');
@@ -316,6 +356,12 @@ function matchesPattern(string $pattern, string $value): bool
     $result = @preg_match($regex, $value);
 
     if ($result === false) {
+        $error = preg_last_error();
+        if ($error === PREG_BAD_UTF8_ERROR || $error === PREG_BAD_UTF8_OFFSET_ERROR) {
+            // Invalid UTF-8 in submitted input is a validation failure, not a
+            // server configuration error.
+            return false;
+        }
         throw new RuntimeException('Invalid pattern in validation configuration');
     }
 
@@ -1602,6 +1648,8 @@ function renderHtml(DOMDocument $dom, int $status): never
 {
     http_response_code($status);
     header('Content-Type: text/html; charset=UTF-8');
+    header('Cache-Control: no-store');
+    header('X-Content-Type-Options: nosniff');
 
     $output = $dom->saveHTML();
     if ($output === false) {
@@ -1619,6 +1667,8 @@ function abortWithHttpError(int $status): never
     }
 
     http_response_code($status);
+    header('Cache-Control: no-store');
+    header('X-Content-Type-Options: nosniff');
 
     // Apache's ErrorDocument is not reliably applied to PHP-generated
     // responses (especially with PHP-FPM/proxy setups), so serve the matching
@@ -1649,7 +1699,11 @@ function isSameOriginRequest(bool $requireHeader = false): bool
     }
 
     $hostHeader = $_SERVER['HTTP_HOST'] ?? '';
-    if (!is_string($hostHeader) || $hostHeader === '') {
+    if (
+        !is_string($hostHeader)
+        || $hostHeader === ''
+        || preg_match('/^(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._~-]+)(?::\d{1,5})?$/', $hostHeader) !== 1
+    ) {
         return false;
     }
 
@@ -1663,7 +1717,10 @@ function isSameOriginRequest(bool $requireHeader = false): bool
     }
 
     $sourceScheme = strtolower($sourceParts['scheme'] ?? '');
-    $sourcePort = $sourceParts['port'] ?? ($sourceScheme === 'https' ? 443 : ($sourceScheme === 'http' ? 80 : null));
+    if (!in_array($sourceScheme, ['http', 'https'], true)) {
+        return false;
+    }
+    $sourcePort = $sourceParts['port'] ?? ($sourceScheme === 'https' ? 443 : 80);
     $hostPort = $hostParts['port'] ?? null;
 
     if ($hostPort !== null && $sourcePort !== null && $hostPort !== $sourcePort) {
@@ -1914,7 +1971,7 @@ function normalizeActions(array $config): array
         }
     }
 
-    $supportedTypes = ['database', 'email', 'redirect'];
+    $supportedTypes = ['database', 'email', 'push', 'login', 'logout', 'redirect'];
     foreach ($actions as $action) {
         if (!is_array($action) || !is_string($action['type'] ?? null)) {
             throw new RuntimeException('Each action must be an object with a string "type"');
@@ -1922,38 +1979,75 @@ function normalizeActions(array $config): array
         if (!in_array($action['type'], $supportedTypes, true)) {
             throw new RuntimeException('Unsupported action type: ' . $action['type']);
         }
+        if (array_key_exists('continueOnError', $action) && !is_bool($action['continueOnError'])) {
+            throw new RuntimeException('"continueOnError" must be boolean');
+        }
     }
 
     return $actions;
 }
 
+function isLocalUrlPath(mixed $value): bool
+{
+    if (!is_string($value) || $value === '' || hasUnsafeUrlCharacters($value)) {
+        return false;
+    }
+
+    $decoded = rawurldecode($value);
+    if ($decoded === '' || $decoded[0] !== '/' || str_starts_with($decoded, '//')) {
+        return false;
+    }
+
+    return true;
+}
+
 /**
  * @param array<string, mixed> $action
- * @return array{url:string, status:int}
+ * @return array{url:string|null, urlField:string|null, status:int}
  */
 function resolveRedirectAction(array $action): array
 {
     $url = $action['url'] ?? null;
-    if (!is_string($url)) {
-        throw new RuntimeException('Redirect action requires a string "url"');
-    }
-    $url = trim($url);
-    if ($url === '' || preg_match('/[\r\n]/', $url) === 1) {
-        throw new RuntimeException('Invalid redirect URL');
-    }
-    if (str_starts_with($url, '//')) {
-        throw new RuntimeException('Protocol-relative redirect URLs are not allowed');
+    $urlField = $action['urlField'] ?? null;
+
+    if ($url === null && $urlField === null) {
+        throw new RuntimeException('Redirect action requires "url" or "urlField"');
     }
 
-    $parts = parse_url($url);
-    if ($parts === false) {
-        throw new RuntimeException('Invalid redirect URL');
-    }
-    if (isset($parts['scheme'])) {
-        $scheme = strtolower($parts['scheme']);
-        if (!in_array($scheme, ['http', 'https'], true) || !isset($parts['host'])) {
-            throw new RuntimeException('Redirect URL must be relative or http(s)');
+    $staticUrl = null;
+    if ($url !== null) {
+        if (!is_string($url)) {
+            throw new RuntimeException('Redirect action "url" must be a string');
         }
+        $url = trim($url);
+        if ($url === '' || hasUnsafeUrlCharacters($url)) {
+            throw new RuntimeException('Invalid redirect URL');
+        }
+        if (str_starts_with($url, '//')) {
+            throw new RuntimeException('Protocol-relative redirect URLs are not allowed');
+        }
+
+        $parts = parse_url($url);
+        if ($parts === false) {
+            throw new RuntimeException('Invalid redirect URL');
+        }
+        if (isset($parts['scheme'])) {
+            $scheme = strtolower($parts['scheme']);
+            if (!in_array($scheme, ['http', 'https'], true) || !isset($parts['host'])) {
+                throw new RuntimeException('Redirect URL must be relative or http(s)');
+            }
+        } elseif (str_starts_with(rawurldecode($url), '//')) {
+            throw new RuntimeException('Protocol-relative redirect URLs are not allowed');
+        }
+        $staticUrl = $url;
+    }
+
+    $fieldName = null;
+    if ($urlField !== null) {
+        if (!is_string($urlField) || trim($urlField) === '') {
+            throw new RuntimeException('Redirect action "urlField" must be a non-empty string');
+        }
+        $fieldName = trim($urlField);
     }
 
     $status = $action['status'] ?? 303;
@@ -1961,12 +2055,33 @@ function resolveRedirectAction(array $action): array
         throw new RuntimeException('Invalid redirect status code');
     }
 
-    return ['url' => $url, 'status' => $status];
+    return ['url' => $staticUrl, 'urlField' => $fieldName, 'status' => $status];
+}
+
+/**
+ * @param array{url:string|null, urlField:string|null, status:int} $redirectAction
+ */
+function resolveRedirectTarget(array $redirectAction): string
+{
+    $urlField = $redirectAction['urlField'] ?? null;
+    if (is_string($urlField) && $urlField !== '') {
+        $candidate = $_POST[$urlField] ?? $_GET[$urlField] ?? null;
+        if (isLocalUrlPath($candidate)) {
+            return $candidate;
+        }
+    }
+
+    $url = $redirectAction['url'] ?? null;
+    if (is_string($url) && $url !== '') {
+        return $url;
+    }
+
+    throw new RuntimeException('Redirect action has no valid target URL');
 }
 
 /**
  * @param list<array<string, mixed>> $actions
- * @return array{url:string, status:int}|null
+ * @return array{url:string|null, urlField:string|null, status:int}|null
  */
 function findRedirectAction(array $actions): ?array
 {
@@ -1992,18 +2107,19 @@ function redirectResponse(string $url, int $status): never
     }
 
     http_response_code($status);
+    header('Cache-Control: no-store');
     header('Location: ' . $url);
     exit;
 }
 
 /**
  * @param array<string, mixed> $config
- * @param array{url:string, status:int}|null $redirectAction
+ * @param array{url:string|null, urlField:string|null, status:int}|null $redirectAction
  */
 function sendSuccessResponse(DOMDocument $dom, DOMElement $form, array $config, ?array $redirectAction): never
 {
     if ($redirectAction !== null) {
-        redirectResponse($redirectAction['url'], $redirectAction['status']);
+        redirectResponse(resolveRedirectTarget($redirectAction), $redirectAction['status']);
     }
 
     replaceFormWithSuccess($dom, $form, $config);
@@ -2043,7 +2159,55 @@ function executeFormActions(
                 }
                 storeInDatabase($action, $post);
             } elseif ($type === 'email') {
-                sendConfiguredEmails([$action], $post, $emailsSent);
+                try {
+                    sendConfiguredEmails([$action], $post, $emailsSent);
+                } catch (Throwable $e) {
+                    if (($action['continueOnError'] ?? false) === true) {
+                        error_log(sprintf(
+                            'Optional action "%s" failed for "%s" at %s: %s',
+                            $type,
+                            $formId,
+                            $path,
+                            $e->getMessage()
+                        ));
+                        continue;
+                    }
+                    throw $e;
+                }
+            } elseif ($type === 'push') {
+                try {
+                    sendPushNotification($action, $post);
+                } catch (Throwable $e) {
+                    if (($action['continueOnError'] ?? false) === true) {
+                        error_log(sprintf(
+                            'Optional action "%s" failed for "%s" at %s: %s',
+                            $type,
+                            $formId,
+                            $path,
+                            $e->getMessage()
+                        ));
+                        continue;
+                    }
+                    throw $e;
+                }
+            } elseif ($type === 'login') {
+                $usernameField = is_string($action['usernameField'] ?? null) ? $action['usernameField'] : 'username';
+                $passwordField = is_string($action['passwordField'] ?? null) ? $action['passwordField'] : 'password';
+                $username = trim(fieldValue($post, $usernameField));
+                $password = $post[$passwordField] ?? '';
+                if (!is_string($password)) {
+                    $password = '';
+                }
+
+                if ($username === '' || $password === '' || !attemptAuthLogin($username, $password)) {
+                    $failure = $action['failureMessage'] ?? null;
+                    if (!is_string($failure) || trim($failure) === '') {
+                        throw new RuntimeException('Login action requires a "failureMessage"');
+                    }
+                    throw new FormActionUserException($failure);
+                }
+            } elseif ($type === 'logout') {
+                logoutAuth();
             } elseif ($type === 'redirect') {
                 // The redirect response is applied after all actions succeed.
                 continue;
@@ -2055,6 +2219,12 @@ function executeFormActions(
         if ($ownTransaction && $pdo instanceof PDO) {
             $pdo->commit();
         }
+    } catch (FormActionUserException $e) {
+        if ($ownTransaction && $pdo instanceof PDO && $pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        clearSubmissionReservation($dedupeFile);
+        throw $e;
     } catch (Throwable $e) {
         if ($ownTransaction && $pdo instanceof PDO && $pdo->inTransaction()) {
             $pdo->rollBack();
@@ -2182,6 +2352,11 @@ function runFormProcessor(): void
         executeFormActions($actions, $_POST, $formId, $requestPath, $dedupeFile);
 
         sendSuccessResponse($dom, $form, $config, $redirectAction);
+    } catch (FormActionUserException $e) {
+        clearSubmissionReservation($dedupeFile);
+        applySubmittedValues($form, $_POST);
+        injectValidationErrors($dom, $form, $controls, [], $e->getMessage());
+        renderHtml($dom, 422);
     } catch (FormRequestException $e) {
         clearSubmissionReservation($dedupeFile);
         error_log(sprintf('Form request rejected for "%s" at %s: %s', $formId, $requestPath, $e->getMessage()));

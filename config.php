@@ -27,6 +27,36 @@ return [
         'trusted_proxies' => [],
     ],
 
+    'auth' => [
+        'session_name' => 'phpassive_auth',
+        // Optional fallback login page URL when a protected folder's .htaccess
+        // does not set LOGIN_PATH. Defaults to /login/.
+        // 'login_path' => '/login/',
+        'users' => [
+            // Demo users — change/remove these before production.
+            // Generate hashes with: php -r 'echo password_hash("...", PASSWORD_DEFAULT), "\n";'
+            'admin' => [
+                'password_hash' => '$2y$12$ovmCli7uLDb9iwRIU6M2/OaXvYMmOG/k5qa/4ZVao0bTq3SdmTaZK',
+                'roles' => ['admin'],
+            ],
+            'premium' => [
+                'password_hash' => '$2y$12$bmYJmC9dCMHtnv8SJ5vzNuMSe.Aw8cvPhfyQptLf.rW3rR.peFQhK',
+                'roles' => ['premium-member'],
+            ],
+        ],
+    ],
+
+    'push' => [
+        // Browser Web Push (VAPID). Generate your own keys for production:
+        // php -r 'require "vendor/autoload.php"; echo json_encode(Minishlink\WebPush\VAPID::createVapidKeys(), JSON_PRETTY_PRINT);'
+        'public_key' => 'BH55pCSlCEcWFc7-ppRQhT3ex1Bqp1mJiXyq9pO3UC8y_N1LCjQhfS8o7WnyrSIY_c4a9AZsV1m_81ifFFnzLK4',
+        'private_key' => 'grV8zK_yDc5K9NvdxrXhD6J0wG2CS9iRT14zZDOV1aY',
+        'subject' => 'mailto:admin@example.com',
+        // Shared secret required by the admin subscription endpoint.
+        'admin_token' => 'change-me-admin-token',
+        'ttl' => 3600,
+    ],
+
     'mail' => [
         // 'smtp' for authenticated SMTP delivery, or 'mail' for PHP mail().
         'transport' => 'smtp',

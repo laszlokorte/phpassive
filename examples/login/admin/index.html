@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Admin-Anmeldung</title>
+    <style>
+        body {
+            font-family: system-ui, -apple-system, sans-serif;
+            max-width: 28rem;
+            margin: 3rem auto;
+            padding: 0 1rem;
+            line-height: 1.5;
+        }
+
+        label {
+            display: block;
+            margin-top: 1rem;
+            font-weight: 600;
+        }
+
+        input {
+            width: 100%;
+            box-sizing: border-box;
+            padding: 0.5rem;
+            margin-top: 0.25rem;
+            font: inherit;
+            border: 1px solid #767676;
+        }
+
+        button {
+            margin-top: 1rem;
+            padding: 0.6rem 1.2rem;
+            font: inherit;
+            cursor: pointer;
+        }
+
+        input:focus-visible,
+        button:focus-visible {
+            outline: 3px solid #005fcc;
+            outline-offset: 2px;
+        }
+
+        input[aria-invalid="true"] {
+            border-color: #b00020;
+        }
+
+        .form-error {
+            color: #b00020;
+            margin: 0.25rem 0 0;
+        }
+
+        .form-error:empty {
+            display: none;
+        }
+    </style>
+</head>
+<body>
+    <main>
+        <h1>Admin-Anmeldung</h1>
+
+        <form id="login" method="post" action="">
+            <input type="hidden" name="form_id" value="login">
+
+            <p class="form-error" id="form-errors" role="alert" data-form-error></p>
+
+            <label for="username">Benutzername</label>
+            <input
+                id="username"
+                name="username"
+                type="text"
+                autocomplete="username"
+                required
+                aria-describedby="username-error"
+            >
+            <p class="form-error" id="username-error"></p>
+
+            <label for="password">Passwort</label>
+            <input
+                id="password"
+                name="password"
+                type="password"
+                autocomplete="current-password"
+                required
+                aria-describedby="password-error"
+            >
+            <p class="form-error" id="password-error"></p>
+
+            <button type="submit">Anmelden</button>
+        </form>
+    </main>
+
+    <script type="application/json" id="form-config-login">
+    {
+      "errorMessage": "Bitte korrigieren Sie die Eingaben.",
+      "sameOrigin": true,
+      "messages": {
+        "required": "Dieses Feld ist erforderlich."
+      },
+      "fieldMessages": {
+        "username": {
+          "required": "Bitte geben Sie den Benutzernamen ein."
+        },
+        "password": {
+          "required": "Bitte geben Sie das Passwort ein."
+        }
+      },
+      "actions": [
+        {
+          "type": "login",
+          "usernameField": "username",
+          "passwordField": "password",
+          "failureMessage": "Benutzername oder Passwort ist falsch."
+        },
+        {
+          "type": "redirect",
+          "urlField": "return",
+          "url": "/admin/push/"
+        }
+      ]
+    }
+    </script>
+</body>
+</html>

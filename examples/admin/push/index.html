@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Push-Benachrichtigungen</title>
+    <style>
+        body {
+            font-family: system-ui, -apple-system, sans-serif;
+            max-width: 32rem;
+            margin: 3rem auto;
+            padding: 0 1rem;
+            line-height: 1.5;
+        }
+
+        label {
+            display: block;
+            margin-top: 1rem;
+            font-weight: 600;
+        }
+
+        input {
+            width: 100%;
+            box-sizing: border-box;
+            padding: 0.5rem;
+            margin-top: 0.25rem;
+            font: inherit;
+            border: 1px solid #767676;
+        }
+
+        button {
+            margin-top: 1rem;
+            margin-right: 0.5rem;
+            padding: 0.6rem 1.2rem;
+            font: inherit;
+            cursor: pointer;
+        }
+
+        button:disabled {
+            cursor: wait;
+            opacity: 0.7;
+        }
+
+        input:focus-visible,
+        button:focus-visible {
+            outline: 3px solid #005fcc;
+            outline-offset: 2px;
+        }
+
+        [data-push-status] {
+            margin-top: 1rem;
+        }
+
+        [data-push-status][data-error="true"] {
+            color: #b00020;
+        }
+    </style>
+</head>
+<body>
+    <main>
+        <h1>Push-Benachrichtigungen</h1>
+        <p>Dieses Gerät für den Kanal <code>contact</code> registrieren.</p>
+
+        <form data-push-admin data-channel="contact">
+            <label for="push-token">Admin-Token</label>
+            <input id="push-token" name="token" type="password" autocomplete="off" required>
+
+            <button type="button" data-push-subscribe>Benachrichtigungen aktivieren</button>
+            <button type="button" data-push-unsubscribe>Benachrichtigungen deaktivieren</button>
+
+            <p data-push-status role="status"></p>
+        </form>
+
+        <p><a href="../../contact/">Zurück zum Kontaktformular</a></p>
+    </main>
+
+    <script src="../../push.js" defer></script>
+</body>
+</html>

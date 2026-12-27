@@ -1,0 +1,11 @@
+{
+    "require": {
+        "minishlink/web-push": "^11.0",
+        "guzzlehttp/guzzle": "^8.9"
+    },
+    "config": {
+        "allow-plugins": {
+            "php-http/discovery": true
+        }
+    }
+}

@@ -1,0 +1,3 @@
+# Protect /downloads/** with role premium-member and send unauthenticated users to the default login page.
+RewriteEngine On
+RewriteRule ^ /secure.php [L,QSA,E=REQUIRED_ROLE:premium-member,E=LOGIN_PATH:/login/]
