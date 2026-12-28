@@ -35,7 +35,8 @@ still the easiest option.
 ```text
 composer.json / composer.lock  # PHP dependencies (web-push, guzzle)
 vendor/                        # Composer dependencies (outside public/)
-config.php                     # server secrets: database, SMTP, push/VAPID, trusted proxies
+config.dist.php                # example server configuration (tracked)
+config.php                     # local server secrets, ignored by git (copy config.dist.php)
 schema.sql                     # SQLite schema for contact_messages + push_subscriptions
 data/                          # SQLite DB, rate-limit and dedupe files (not web-accessible)
 src/forms.php                  # form-processing implementation
@@ -63,10 +64,19 @@ examples/                      # example static site content (copy into public/ 
 ├── downloads/.htaccess        # /downloads/** role: premium-member, login: /login/
 ├── downloads/index.html       # example protected page
 ├── downloads/example.txt      # example protected download
+├── partial/.htaccess          # /partial/** partial HTML + login injection
+├── partial/index.html         # example data-secure / data-login page
 └── icon.svg                   # example notification icon
 ```
 
-Run `composer install` when deploying so `vendor/` exists outside `public/`.
+Run `composer install` when deploying so `vendor/` exists outside `public/`, and
+create the local configuration file:
+
+```sh
+cp config.dist.php config.php
+```
+
+`config.php` is ignored by git; `config.dist.php` is the tracked template.
 
 ### Using with a static site generator
 
@@ -97,10 +107,35 @@ cp -a examples/. public/
 Do not copy example files over real generated pages on a production site; they
 are meant as templates and local demos.
 
+### Generator checklist
+
+When another tool generates the site, it should do the following:
+
+1. Start from the runtime files in `public/` and `config.php` created from
+   `config.dist.php`; keep `vendor/` and `data/` outside `public/`.
+2. Emit every page as a static HTML file at the same path as its URL. Forms
+   use `method="post" action=""`, a hidden `form_id`, and a matching
+   `form-config-<form_id>` JSON block.
+3. Emit well-formed UTF-8 HTML. Partial-mode pages are parsed and re-serialized
+   server-side with `DOMDocument`.
+4. Emit login pages at every route referenced by `LOGIN_PATH` or
+   `auth.login_path`, and a logout page if links point to one. The default
+   example routes are `/login/`, `/login/admin/`, and `/logout/`.
+5. Emit `404.html` and `500.html` at the site root (or change the paths in
+   `.htaccess`), and initialize SQLite with `schema.sql`.
+6. For each protected folder, place its generated pages next to an `.htaccess`
+   with `REQUIRED_ROLE`, optional `LOGIN_PATH`, and optional `PARTIAL:1`.
+7. For Web Push, preserve `push.php`, `push.js`, and `sw.js` at the site root,
+   and either generate an admin page or use the `window.BrowserPush` API. Keep
+   any referenced notification icon asset available at the configured path.
+8. Do not add per-page PHP routes or form-handling JavaScript; all POSTs are
+   intentionally routed to the single `process.php` endpoint.
+
 ### Deployment
 
 - Point the web server document root at `public/`.
-- Put `config.php` and `data/` outside the document root (already the layout here).
+- Put `config.php` and `data/` outside the document root (already the layout here),
+  and create `config.php` from `config.dist.php` if it does not exist yet.
 - `.htaccess` needs `mod_rewrite` and `AllowOverride FileInfo` (or `All`).
   `mod_headers` is optional; when present, `public/.htaccess` adds
   `X-Content-Type-Options`, `Referrer-Policy` and hides `X-Powered-By`.
@@ -108,10 +143,10 @@ are meant as templates and local demos.
   `public/.htaccess`, the `/secure.php` targets in protected folder
   `.htaccess` files, and the `ErrorDocument` paths.
 - `data/` must be writable by the web-server user.
-- When updating an existing deployment, merge new sections from `config.php`
-  into the server copy. In particular, protected paths need the `auth` section
-  (`session_name`, `users`); without it they return `500`. `login_path` is an
-  optional fallback and defaults to `/login/`.
+- When updating an existing deployment, merge new sections from
+  `config.dist.php` into the server's `config.php`. In particular, protected
+  paths need the `auth` section (`session_name`, `users`); without it they
+  return `500`. `login_path` is an optional fallback and defaults to `/login/`.
 - `public/.htaccess` configures `/404.html` and `/500.html` as error pages;
   adjust those paths if deployed under a subdirectory or if your generator
   emits error pages elsewhere.
@@ -173,9 +208,19 @@ are meant as templates and local demos.
 
 Rules:
 
-- `form_id` on the hidden field must equal the `<form id="...">`.
-- The config script id must be `form-config-<form_id>`.
+- The page must exist at the same server path as the request (for example
+  `/contact/` reads `public/contact/index.html`). Directory requests resolve
+  `index.html` or `index.htm` for POST processing.
+- Use `method="post"` and normally `action=""` so the form posts back to its
+  own page URL (including any query string such as `return`).
+- `form_id` on the hidden field must equal the `<form id="...">` and match
+  `[A-Za-z0-9_.-]{1,100}`.
+- The config script id must be `form-config-<form_id>` and its type must be
+  `application/json` (or `json`).
 - Field `name` attributes are what actions and validation reference.
+- `input` types `submit`, `button`, `reset`, `image`, `file`, and `hidden` are
+  ignored for validation; disabled controls are ignored.
+- A field named `foo[]` is treated as field `foo`.
 - Error elements are linked through `aria-describedby="<id>"` (and
   `aria-errormessage` is added by the server). If missing, one is created.
 - Use `data-form-error` on an optional form-level error summary element.
@@ -385,7 +430,9 @@ matching file exists it returns a bare status. `public/404.html` and
 
 ## Server configuration (`config.php`)
 
-`config.php` lives outside `public/` and returns an array:
+`config.dist.php` is the tracked example; copy it to `config.php` and keep the
+local file out of version control. `config.php` lives outside `public/` and
+returns an array:
 
 ```php
 return [
@@ -418,6 +465,9 @@ return [
                 'roles' => ['premium-member'],
             ],
         ],
+        // Optional additional users from the database (hardcoded query,
+        // prepared with :username bound as a string).
+        // 'user_query' => 'SELECT password_hash, roles FROM auth_users WHERE username = :username',
     ],
     'push' => [
         // Generate once and keep private:
@@ -490,6 +540,22 @@ How it works:
   table is created automatically for SQLite and is also listed in
   `schema.sql`).
 
+Endpoint and browser helper contract:
+
+- `GET /push.php?action=config` → `200 {"publicKey": "..."}`.
+- `POST /push.php` with `Content-Type: application/json`:
+  - Subscribe: `{"action":"subscribe","token":"...","channel":"contact","subscription":{"endpoint":"https://...","keys":{"p256dh":"...","auth":"..."}}}`
+  - Unsubscribe: `{"action":"unsubscribe","token":"...","channel":"contact","endpoint":"https://..."}`
+  - Success: `200 {"ok": true}`. Errors use `{"error": "..."}` with `400`,
+    `403` (bad token), `405`, `413`, `429`, or `500`.
+- `push.js` registers `sw.js` relative to the script URL, so serve both at the
+  same scope root (normally `public/`). A custom admin page can either use the
+  example markup — `form[data-push-admin]` with optional `data-channel`,
+  `input[name="token"]`, `[data-push-subscribe]`, `[data-push-unsubscribe]`,
+  and `[data-push-status]` — or call
+  `window.BrowserPush.subscribe(channel, token)` and
+  `window.BrowserPush.unsubscribe(channel, token)` after loading `push.js`.
+
 Notes:
 
 - Web Push requires HTTPS and a browser with Service Worker + Push support.
@@ -527,7 +593,9 @@ Adding a new protected area means adding a folder and an `.htaccess` with the
 same two lines, the desired role(s), and optionally `E=LOGIN_PATH:/some/login/`.
 Roles are exact matches against the user's `roles` list (there is no implicit
 admin superuser unless you add the role). A nested folder can override roles by
-having its own `.htaccess` with the same rule and a different role.
+having its own `.htaccess` with the same rule and a different role. Add
+`E=PARTIAL:1` to serve filtered HTML instead of redirecting the whole page (see
+below).
 
 ### Flow
 
@@ -547,6 +615,60 @@ having its own `.htaccess` with the same rule and a different role.
      URI intact, so ordinary form pages can simply be placed under a protected
      path and keep working.
    - Other methods get `405` with `Allow: GET, HEAD, POST`.
+
+### Partial HTML (`PARTIAL` and `data-secure`)
+
+Set `E=PARTIAL:1` in the folder `.htaccess` to serve an HTML page even when the
+visitor does not have the page-level role. Elements marked with `data-secure`
+are removed server-side unless the session has at least one of the listed roles
+(comma or whitespace separated). A leading `!` inverts the rule, and the special
+role `*` matches any logged-in user. A copy of the login form from the
+configured login page is injected into the first element with a `data-login`
+attribute when the visitor is not authenticated, the page role is missing, or
+an element with a positive role requirement was stripped.
+
+```apache
+# public/partial/.htaccess (example: examples/partial/.htaccess)
+RewriteEngine On
+RewriteRule ^ /secure.php [L,QSA,E=PARTIAL:1,E=REQUIRED_ROLE:premium-member,E=LOGIN_PATH:/login/]
+```
+
+```html
+<p>Visible to everyone.</p>
+<section data-secure="premium-member">Only for premium-member.</section>
+<section data-secure="admin,premium-member">
+  For admin or premium-member.
+</section>
+<p data-secure="!*">Only when not logged in.</p>
+<p data-secure="*">Any logged-in user.</p>
+<p data-secure="!admin">Everyone except admins.</p>
+<div data-login></div>
+```
+
+- `data-secure` accepts comma or whitespace separated roles. An element is kept
+  only if the session has one of those roles; unauthenticated visitors have no
+  roles, so all positive `data-secure` elements are removed.
+- A leading `!` negates the rule: `data-secure="!premium-member"` is kept only
+  if the session has none of the listed roles. `data-secure="!*"` is kept only
+  for visitors who are not logged in.
+- If `PARTIAL:1` is set without `REQUIRED_ROLE`, the page is publicly viewable
+  and only element-level filtering applies. With `REQUIRED_ROLE`, non-HTML
+  files and unauthorized `POST` requests still require login; HTML `GET`/`HEAD`
+  requests are served filtered.
+- The injected login form posts to the login page with a hidden `return` field
+  set to the current page URL, so a successful login redirects back.
+- `PARTIAL` accepts `1`, `true`, `yes`, or `on`. Only the first `[data-login]`
+  element is used, and it is left empty when no login is needed.
+- `data-secure` and `data-login` are HTML filtering only. Form configuration and
+  actions are still read from the full server-side HTML page, so never rely on
+  `data-secure` to protect sensitive action configs or a POST endpoint. Use a
+  normal fully protected folder for that.
+- An empty `data-secure` value (or `!` with no roles) strips the element.
+- Partial filtering applies only to `.html` and `.htm` files. They are parsed
+  and re-serialized with PHP's `DOMDocument`; malformed HTML is normalized and
+  a hard parse failure logs an error and returns `500`. Generate well-formed
+  UTF-8 HTML for predictable results.
+- See `examples/partial/` for a complete example.
 
 ### Login and logout as actions
 
@@ -571,6 +693,11 @@ into `public/`):
 ]
 ```
 
+- A generated login page must use `method="post" action=""`, a hidden
+  `form_id` matching the form id, and a matching config block with a `login`
+  action (and normally a `redirect` action using `urlField: "return"` with a
+  static fallback). The username/password field names default to `username`
+  and `password` or can be set via `usernameField` / `passwordField`.
 - `login` verifies the configured user/password with `attemptAuthLogin()`,
   regenerates the session id, stores username/roles, or throws a user-facing
   failure using `failureMessage` (rendered into `data-form-error`).
@@ -590,7 +717,7 @@ into `public/`):
   `examples/downloads/index.html`. Generate an equivalent page at `/logout/` or
   copy the example into `public/`.
 
-Demo users in `config.php` (change these before production):
+Demo users in `config.dist.php` / `config.php` (change these before production):
 
 | User      | Password            | Roles            |
 | --------- | ------------------- | ---------------- |
@@ -602,6 +729,41 @@ Generate real hashes with:
 ```sh
 php -r 'echo password_hash("your-password", PASSWORD_DEFAULT), "\n";'
 ```
+
+### Database-backed users
+
+Additional users can be loaded from the configured SQLite/PDO database via a
+hardcoded query in `auth.user_query`:
+
+```php
+'auth' => [
+    'users' => [/* optional static users */],
+    'user_query' => 'SELECT password_hash, roles FROM auth_users WHERE username = :username',
+],
+```
+
+The query is prepared with PDO and `:username` is bound as a string. Static
+entries in `auth.users` take precedence; the database is only queried when the
+username is not present there. The query must return one row containing:
+
+- `password_hash`: required, a hash created with `password_hash()`.
+- `roles`: optional; a JSON array string such as `["admin","editor"]` or a
+  comma/space-separated list such as `admin, editor`. Missing or empty roles
+  means the user can authenticate (`data-secure="*"`) but has no role access.
+
+Example table:
+
+```sql
+CREATE TABLE auth_users (
+    username TEXT PRIMARY KEY,
+    password_hash TEXT NOT NULL,
+    roles TEXT NOT NULL DEFAULT '[]'
+);
+```
+
+Database lookup errors are logged and surface as a server error. Treat the
+auth table as trusted configuration: its `roles` column grants access, so do
+not let untrusted users edit it.
 
 ### Notes and limitations
 
@@ -617,10 +779,12 @@ php -r 'echo password_hash("your-password", PASSWORD_DEFAULT), "\n";'
 - Protected static files are streamed through PHP, so Apache `Range` requests,
   server-side compression and ETag caching are not applied to them.
 - If a protected path returns `500` immediately, check the error log. Common
-  causes are a missing `auth` section in `config.php` (`secure.php: auth check failed: Missing auth configuration`), missing `src/auth.php`, or Apache not
-  passing the `REQUIRED_ROLE` (and `LOGIN_PATH`) environment variables from the
-  folder `.htaccess` to PHP (`secure.php: missing REQUIRED_ROLE environment variable`; they may appear as `REDIRECT_REQUIRED_ROLE` and
-  `REDIRECT_LOGIN_PATH`).
+  causes are a missing `auth` section in `config.php`
+  (`secure.php: auth check failed: Missing auth configuration`), missing
+  `src/auth.php`, or Apache not passing the `REQUIRED_ROLE` (and `LOGIN_PATH`)
+  environment variables from the folder `.htaccess` to PHP
+  (`secure.php: missing REQUIRED_ROLE environment variable`; they may appear
+  as `REDIRECT_REQUIRED_ROLE` and `REDIRECT_LOGIN_PATH`).
 - `public/secure.php` is excluded from the catch-all POST rewrite, just like
   `process.php` and `push.php`.
 - Folder `.htaccess` rules use an absolute `/secure.php` target, so adjust
@@ -641,6 +805,7 @@ Copy `examples/.` into `public/` to try the complete demo site. See
 - redirect action to `contact/danke/`
 - protected demo area `examples/downloads/` (role `premium-member`) and
   protected `examples/admin/` (role `admin`), each with a folder `.htaccess`
+- partial HTML demo at `examples/partial/` using `data-secure` and `data-login`
 - JS-free static login pages using `login`/`logout` actions in `process.php`,
   with per-folder login selection and a static `logout/index.html`
 - an admin Web Push subscription page at `examples/admin/push/index.html`

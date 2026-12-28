@@ -16,13 +16,15 @@ function authConfig(): array
         throw new RuntimeException('Invalid auth users configuration');
     }
     foreach ($config['users'] as $user) {
-        if (
-            !is_array($user)
-            || !is_string($user['password_hash'] ?? null)
-            || $user['password_hash'] === ''
-            || !is_array($user['roles'] ?? null)
-        ) {
+        if (normalizeAuthUser($user) === null) {
             throw new RuntimeException('Invalid auth user configuration');
+        }
+    }
+
+    if (array_key_exists('user_query', $config) && $config['user_query'] !== null) {
+        $query = $config['user_query'];
+        if (!is_string($query) || trim($query) === '' || !str_contains($query, ':username')) {
+            throw new RuntimeException('Invalid auth user_query configuration');
         }
     }
 
@@ -32,6 +34,63 @@ function authConfig(): array
     }
 
     return $config;
+}
+
+/**
+ * @return list<string>
+ */
+function normalizeAuthRoles(mixed $roles): array
+{
+    if (is_array($roles)) {
+        $items = $roles;
+    } elseif (is_string($roles)) {
+        $trimmed = trim($roles);
+        if ($trimmed === '') {
+            return [];
+        }
+
+        $items = null;
+        if (str_starts_with($trimmed, '[')) {
+            $decoded = json_decode($trimmed, true);
+            if (is_array($decoded)) {
+                $items = $decoded;
+            }
+        }
+        if ($items === null) {
+            $items = preg_split('/[\s,]+/', $trimmed) ?: [];
+        }
+    } else {
+        return [];
+    }
+
+    $roleList = [];
+    foreach ($items as $role) {
+        if (is_string($role) && trim($role) !== '') {
+            $roleList[] = trim($role);
+        }
+    }
+
+    return array_values(array_unique($roleList));
+}
+
+/**
+ * @return array{password_hash:string, roles:list<string>}|null
+ */
+function normalizeAuthUser(mixed $user): ?array
+{
+    if (!is_array($user)) {
+        return null;
+    }
+
+    $hash = $user['password_hash'] ?? null;
+    if (!is_string($hash) || $hash === '') {
+        return null;
+    }
+    if (!array_key_exists('roles', $user) || !is_array($user['roles'])) {
+        return null;
+    }
+
+    return ['password_hash' => $hash, 'roles' => normalizeAuthRoles($user['roles'])];
 }
 
 /**
@@ -173,28 +232,46 @@ function authLoginUrl(array $params = [], ?string $loginPathOverride = null): st
 /**
  * @return array{password_hash:string, roles:list<string>}|null
  */
+function findDatabaseAuthUser(string $query, string $username): ?array
+{
+    $statement = database()->prepare($query);
+    $statement->bindValue(':username', $username, PDO::PARAM_STR);
+    $statement->execute();
+
+    $row = $statement->fetch(PDO::FETCH_ASSOC);
+    if (!is_array($row)) {
+        return null;
+    }
+
+    $hash = $row['password_hash'] ?? null;
+    if (!is_string($hash) || $hash === '') {
+        throw new RuntimeException('Database auth query must return a password_hash column');
+    }
+
+    return [
+        'password_hash' => $hash,
+        'roles' => normalizeAuthRoles($row['roles'] ?? []),
+    ];
+}
+
+/**
+ * @return array{password_hash:string, roles:list<string>}|null
+ */
 function findAuthUser(string $username): ?array
 {
-    $users = authConfig()['users'];
-    $user = $users[$username] ?? null;
-    if (!is_array($user)) {
-        return null;
+    $config = authConfig();
+    $users = $config['users'];
+
+    if (array_key_exists($username, $users)) {
+        return normalizeAuthUser($users[$username]);
     }
 
-    $hash = $user['password_hash'] ?? null;
-    $roles = $user['roles'] ?? null;
-    if (!is_string($hash) || !is_array($roles)) {
-        return null;
+    $query = $config['user_query'] ?? null;
+    if (is_string($query) && trim($query) !== '') {
+        return findDatabaseAuthUser($query, $username);
     }
 
-    $roleList = [];
-    foreach ($roles as $role) {
-        if (is_string($role)) {
-            $roleList[] = $role;
-        }
-    }
-
-    return ['password_hash' => $hash, 'roles' => $roleList];
+    return null;
 }
 
 function attemptAuthLogin(string $username, string $password): bool

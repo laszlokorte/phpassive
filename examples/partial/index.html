@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="de">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <title>Teilweise geschützte Seite</title>
+    </head>
+    <body>
+        <main>
+            <h1>Teilweise geschützte Seite</h1>
+            <p>Dieser Abschnitt ist für alle Besucher sichtbar.</p>
+            <p data-secure="!*">
+                Bitte melden Sie sich an, um alle Inhalte zu sehen.
+            </p>
+            <p data-secure="*">Sie sind angemeldet.</p>
+            <p data-secure="!admin">Sichtbar für alle außer Administratoren.</p>
+
+            <section data-secure="premium-member">
+                <h2>Premium-Inhalt</h2>
+                <p>
+                    Nur für Mitglieder mit der Rolle
+                    <code>premium-member</code> sichtbar.
+                </p>
+                <p><a href="../logout/">Abmelden</a></p>
+            </section>
+
+            <section data-secure="admin">
+                <h2>Admin-Inhalt</h2>
+                <p>
+                    Nur für Benutzer mit der Rolle <code>admin</code> sichtbar.
+                </p>
+            </section>
+
+            <div data-login></div>
+        </main>
+    </body>
+</html>

@@ -2,10 +2,10 @@
 
 declare(strict_types=1);
 
-// Local configuration for process.php.
-// This file is blocked from direct web access by .htaccess. If it contains
-// real credentials, keep it out of version control and ideally place it
-// outside the document root.
+// Example configuration for process.php.
+// Copy this file to config.php and adjust the values for your deployment.
+// config.php is ignored by git and blocked from direct web access by .htaccess.
+// Keep real credentials out of version control and outside the document root.
 
 return [
     'database' => [
@@ -32,6 +32,11 @@ return [
         // Optional fallback login page URL when a protected folder's .htaccess
         // does not set LOGIN_PATH. Defaults to /login/.
         // 'login_path' => '/login/',
+        // Optional additional database-backed users. The query is hardcoded
+        // here, prepared, and :username is bound as a string. It must return
+        // one row with password_hash and optionally roles (JSON array or
+        // comma/space separated). Entries in users take precedence.
+        // 'user_query' => 'SELECT password_hash, roles FROM auth_users WHERE username = :username',
         'users' => [
             // Demo users — change/remove these before production.
             // Generate hashes with: php -r 'echo password_hash("...", PASSWORD_DEFAULT), "\n";'

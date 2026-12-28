@@ -12,7 +12,9 @@ file_put_contents(
     "<?php return ["
     . "'database' => ['driver' => 'sqlite', 'sqlite_path' => " . var_export($tempRoot . '/data/forms.sqlite', true) . "], "
     . "'http' => ['trusted_proxies' => ['10.0.0.1']], "
-    . "'auth' => ['session_name' => 'test_auth', 'login_path' => '/login/', 'users' => ["
+    . "'auth' => ['session_name' => 'test_auth', 'login_path' => '/login/', "
+    . "'user_query' => 'SELECT password_hash, roles FROM auth_users WHERE username = :username', "
+    . "'users' => ["
     . "'premium' => ['password_hash' => " . var_export($testPasswordHash, true) . ", 'roles' => ['premium-member']]"
     . "]]"
     . "];\n"
@@ -22,6 +24,7 @@ define('APP_ROOT', $tempRoot);
 define('PUBLIC_DIR', $tempRoot . '/public');
 
 require dirname(__DIR__) . '/src/forms.php';
+require_once dirname(__DIR__) . '/src/secure.php';
 
 $failures = 0;
 $checks = 0;
@@ -230,6 +233,107 @@ try {
 }
 check($badEncodedRedirect, 'encoded protocol-relative redirect rejected');
 
+// Partial HTML filtering and login form injection.
+check(
+    parseSecureRoles('admin, premium-member') === ['admin', 'premium-member'],
+    'partial role list parsed'
+);
+check(parseSecureRoles('') === [], 'empty partial role list');
+
+$negatedRule = parseSecureRule('!admin, premium-member');
+check(
+    $negatedRule === ['negated' => true, 'roles' => ['admin', 'premium-member']],
+    'negated secure rule parsed'
+);
+check(!secureRuleMatches($negatedRule, ['premium-member'], true), 'negated rule excludes listed role');
+check(secureRuleMatches($negatedRule, ['other'], true), 'negated rule allows unlisted role');
+check(
+    secureRuleMatches(['negated' => true, 'roles' => ['*']], [], false),
+    'negated wildcard allows anonymous visitor'
+);
+check(
+    !secureRuleMatches(['negated' => true, 'roles' => ['*']], ['premium-member'], true),
+    'negated wildcard rejects authenticated visitor'
+);
+check(
+    secureRuleMatches(['negated' => false, 'roles' => ['*']], [], true),
+    'wildcard matches any authenticated visitor'
+);
+
+$partialDom = parsePageHtml(
+    '<main><p id="public">Public</p>'
+    . '<p id="premium" data-secure="premium-member">Premium</p>'
+    . '<p id="admin" data-secure="admin">Admin</p>'
+    . '<p id="both" data-secure="admin,premium-member">Both</p>'
+    . '<p id="none" data-secure="">None</p>'
+    . '<p id="loggedout" data-secure="!*">Logged out only</p>'
+    . '<p id="notadmin" data-secure="!admin">Not admin</p></main>'
+);
+$partialResult = filterPartialHtml($partialDom, ['premium-member'], true);
+check(
+    $partialResult === ['stripped' => 3, 'missingRole' => 2],
+    'partial filtering strips unauthorized elements'
+);
+$partialHtml = $partialDom->saveHTML();
+check(
+    str_contains($partialHtml, 'id="public"')
+    && str_contains($partialHtml, 'id="premium"')
+    && str_contains($partialHtml, 'id="both"')
+    && str_contains($partialHtml, 'id="notadmin"')
+    && !str_contains($partialHtml, 'id="admin"')
+    && !str_contains($partialHtml, 'id="none"')
+    && !str_contains($partialHtml, 'id="loggedout"'),
+    'partial filtering keeps allowed elements'
+);
+
+$guestDom = parsePageHtml(
+    '<main><p id="any" data-secure="*">Any user</p>'
+    . '<p id="anon" data-secure="!*">Anonymous</p></main>'
+);
+$guestResult = filterPartialHtml($guestDom, [], false);
+check(
+    $guestResult === ['stripped' => 1, 'missingRole' => 1],
+    'partial filtering strips logged-in-only element for guest'
+);
+$guestHtml = $guestDom->saveHTML();
+check(
+    !str_contains($guestHtml, 'id="any"') && str_contains($guestHtml, 'id="anon"'),
+    'negated wildcard shows logged-out-only element'
+);
+
+$injectedDom = parsePageHtml('<main><div data-login></div></main>');
+$injectedForm = createInjectedLoginForm(
+    $injectedDom,
+    '<form id="login" method="post" action="">'
+    . '<input type="hidden" name="form_id" value="login">'
+    . '<input name="username"></form>',
+    '/partial/',
+    '/login/?return=%2Fpartial%2F'
+);
+check(
+    $injectedForm !== null && $injectedForm->getAttribute('action') === '/login/?return=%2Fpartial%2F',
+    'injected login form points to login page'
+);
+$injectedReturn = null;
+if ($injectedForm !== null) {
+    foreach ($injectedForm->getElementsByTagName('input') as $input) {
+        if ($input->getAttribute('name') === 'return') {
+            $injectedReturn = $input;
+            break;
+        }
+    }
+}
+check(
+    $injectedReturn !== null && $injectedReturn->getAttribute('value') === '/partial/',
+    'injected login form carries return path'
+);
+
+$_SERVER['REDIRECT_PARTIAL'] = '1';
+check(secureEnvFlag('PARTIAL'), 'partial env flag enabled');
+$_SERVER['REDIRECT_PARTIAL'] = '0';
+check(!secureEnvFlag('PARTIAL'), 'partial env flag disabled');
+unset($_SERVER['REDIRECT_PARTIAL']);
+
 // Push action and subscription storage.
 $pushAction = [
     'type' => 'push',
@@ -308,10 +412,37 @@ check(
     'invalid login override falls back to configured path'
 );
 
+// Database-backed auth users.
+$dbPasswordHash = password_hash('db-pass', PASSWORD_DEFAULT);
+$pdo = database();
+$pdo->exec('CREATE TABLE auth_users (username TEXT PRIMARY KEY, password_hash TEXT NOT NULL, roles TEXT)');
+$insertUser = $pdo->prepare('INSERT INTO auth_users (username, password_hash, roles) VALUES (?, ?, ?)');
+$insertUser->execute(['dbuser', $dbPasswordHash, '["editor", "premium-member"]']);
+$insertUser->execute(['comma', $dbPasswordHash, 'editor, reviewer']);
+$insertUser->execute(['premium', $dbPasswordHash, 'admin']);
+check(normalizeAuthRoles('["admin","editor"]') === ['admin', 'editor'], 'database roles JSON parsed');
+check(normalizeAuthRoles('admin, editor') === ['admin', 'editor'], 'database roles list parsed');
+check(normalizeAuthRoles(null) === [], 'missing database roles empty');
+$dbUser = findAuthUser('dbuser');
+check(
+    $dbUser !== null && $dbUser['roles'] === ['editor', 'premium-member'],
+    'database auth user loaded'
+);
+check(findAuthUser('comma')['roles'] === ['editor', 'reviewer'], 'comma roles loaded');
+check(findAuthUser('missing') === null, 'unknown database user not found');
+check(attemptAuthLogin('dbuser', 'db-pass'), 'database user login accepted');
+check(hasAuthRole('editor'), 'database user role granted');
+logoutAuth();
+check(!attemptAuthLogin('dbuser', 'wrong-pass'), 'database user wrong password rejected');
+
 $authUser = findAuthUser('premium');
 check(
     $authUser !== null && $authUser['roles'] === ['premium-member'],
     'auth user roles loaded'
+);
+check(
+    $authUser !== null && password_verify('secret-pass', $authUser['password_hash']),
+    'config user takes precedence over database user'
 );
 check(!attemptAuthLogin('premium', 'wrong-pass'), 'wrong password rejected');
 check(attemptAuthLogin('premium', 'secret-pass'), 'correct password accepted');

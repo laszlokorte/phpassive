@@ -1,0 +1,4 @@
+# Serve HTML in partial mode even without the page role; data-secure elements
+# are filtered by role and the login form is injected into [data-login].
+RewriteEngine On
+RewriteRule ^ /secure.php [L,QSA,E=PARTIAL:1,E=REQUIRED_ROLE:premium-member,E=LOGIN_PATH:/login/]

@@ -341,6 +341,11 @@ function runPushEndpoint(): never
             pushJsonResponse(429, ['error' => 'Too many requests']);
         }
 
+        $contentLength = $_SERVER['CONTENT_LENGTH'] ?? null;
+        if (is_string($contentLength) && ctype_digit($contentLength) && (int) $contentLength > 65536) {
+            pushJsonResponse(413, ['error' => 'Request too large']);
+        }
+
         $raw = file_get_contents('php://input');
         if (!is_string($raw) || $raw === '') {
             throw new InvalidArgumentException('Empty request');
